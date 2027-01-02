@@ -30,6 +30,7 @@ from factmodel.model.types import (
     Layer,
     Measure,
     Probe,
+    Relationship,
     Rollup,
     Source,
 )
@@ -138,6 +139,27 @@ def no_equality(join: str, source: str, target: str) -> bool:
     )
 
 
+def _nested_period(rel: Relationship) -> bool:
+    return rel.first_period is not None and "." in rel.first_period
+
+
+def _skip_period(rel: Relationship, dialect: str | None) -> bool:
+    return _nested_period(rel) and dialect not in nested_dialects()
+
+
+def groups_join_xor(rel: Relationship, source: str, target: str, dialect: str | None) -> bool:
+    """Whether to group XOR in an expression join between these entities. A dbt model can
+    still pick rows when generation skips the link. Keep its SQL in that case."""
+    return (
+        dialect in vocabulary.flag_map("dialect_group_join_xor")
+        and source != target
+        and rel.status is None
+        and not rel.is_target_set
+        and (rel.expected is None or rel.expected.repeated_rows is None)
+        and not _skip_period(rel, dialect)
+    )
+
+
 def _expression_queries(
     join: str,
     source: str,
@@ -146,7 +168,7 @@ def _expression_queries(
     first_period: str | None = None,
     from_source: bool = False,
     *,
-    dialect: str | None = None,
+    group_xor: bool = False,
 ) -> tuple[exp.Select, exp.Select]:
     """``join_match`` and ``fan_out`` for an expression join (D-017) that compares its ends
     (``joins.nothing_compared``).
@@ -169,8 +191,8 @@ def _expression_queries(
             exp.NEQ(this=build.column("s", first_period), expression=first.subquery())
         )
     target_filters = joins.aliased(split.target_filters, "t")
-    if source != target.id and not from_source:
-        group_join_xor(dialect, split, on, *source_filters, *target_filters)
+    if group_xor:
+        group_join_xor(split, on, *source_filters, *target_filters)
     # source columns that take part in the comparison must not be null for a row to count
     sides = [left for left, _ in split.pairs]
     sides += [o.this if source == target.id else o for o in split.other]
@@ -418,8 +440,6 @@ def generate(
                 continue
             one = rel.cardinality in ("many_to_one", "one_to_one")
             repeated = rel.expected.repeated_rows if rel.expected else None
-            # A declared bound stays outside the filter rewrite even if it is skipped below.
-            grouping_dialect = dialect if repeated is None else None
             if repeated is not None and not one:
                 skipped.append(Skipped(f"{ref} expected.repeated_rows", NOT_ONE))
                 repeated = None
@@ -428,8 +448,8 @@ def generate(
                 skipped.append(Skipped(f"{ref} expected.repeated_rows", NESTED_BOUND))
                 repeated = None
             if parsed.expression or (repeated is not None and ends):
-                nested = rel.first_period is not None and "." in rel.first_period
-                if nested and dialect not in nested_dialects():
+                nested = _nested_period(rel)
+                if _skip_period(rel, dialect):
                     skipped.append(Skipped(ref, "nested field on this dialect"))
                     continue
                 try:
@@ -440,7 +460,7 @@ def generate(
                         name,
                         rel.first_period,
                         repeated is not None,
-                        dialect=grouping_dialect,
+                        group_xor=groups_join_xor(rel, entity_id, target.id, dialect),
                     )
                 except joins.JoinError as error:
                     skipped.append(Skipped(ref, str(error)))

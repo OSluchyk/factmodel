@@ -152,3 +152,23 @@ def test_a_declared_repeat_bound_keeps_the_original_query(cardinality: str) -> N
     match = next(d for d in docs if d["probe_kind"] == "join_match")
     assert fingerprint(Probe.model_validate(match)).startswith("sha256:f95fbb4503f0")
     assert bool(skipped) == (cardinality == "one_to_many")
+
+
+@pytest.mark.parametrize(
+    ("join", "digest"),
+    [
+        (f"item.* = target.* AND {X} = FALSE", "4441b2291bba"),
+        (f"{KEY} AND XOR(item.flag, item.*) = FALSE", "43e244f66eb3"),
+        (f"{KEY} AND {X} = item.*", "e05f6279c66a"),
+    ],
+)
+def test_a_whole_row_is_not_a_column(join: str, digest: str) -> None:
+    assert fingerprint(_probes(join)["join_match"]).startswith("sha256:" + digest)
+
+
+def test_a_quoted_star_is_a_column(db: psycopg.Connection) -> None:
+    db.execute('ALTER TABLE item ADD COLUMN "*" boolean')
+    db.execute('INSERT INTO item (id, flag, "*") VALUES (1, true, false)')
+    db.execute("INSERT INTO target(id) VALUES (2)")
+    probe = _probes(f'{KEY} AND XOR(item.flag, item."*") = FALSE')["join_match"]
+    _check(db, probe, (0, 0, 1, 1))

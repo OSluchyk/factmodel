@@ -7,10 +7,10 @@ exported expression is written here.
 """
 
 from collections.abc import Callable, Iterator
+from typing import TypeGuard
 
 from sqlglot import exp
 
-from factmodel import vocabulary
 from factmodel.model import joins
 
 COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
@@ -153,13 +153,18 @@ def _parenthesise(tree: exp.Expr) -> None:
             _wrap(whole)
 
 
+def _plain_column(node: exp.Expr) -> TypeGuard[exp.Column]:
+    """A named field. The whole row in ``item.*`` also has a Column node."""
+    return isinstance(node, exp.Column) and isinstance(node.this, exp.Identifier)
+
+
 def _xor_filter(parts: joins.Parts) -> bool:
     """One Boolean XOR filter beside ordinary column equalities. Inspect a copy without
     redundant parentheses. The original grouping still matters to the probe fingerprint."""
     filters = parts.source_filters + parts.target_filters
     if parts.other or not parts.pairs or len(filters) != 1:
         return False
-    if any(not isinstance(key.unnest(), exp.Column) for pair in parts.pairs for key in pair):
+    if any(not _plain_column(key.unnest()) for pair in parts.pairs for key in pair):
         return False
     condition = filters[0]
     if not condition.find(exp.Xor):
@@ -168,30 +173,30 @@ def _xor_filter(parts: joins.Parts) -> bool:
     for paren in list(condition.find_all(exp.Paren)):
         paren.replace(paren.this)
     xor = condition.find(exp.Xor)
-    if xor is None or "round_input" in xor.args or not isinstance(xor.this, exp.Column):
+    if xor is None or "round_input" in xor.args or not _plain_column(xor.this):
         return False
-    if isinstance(xor.expression, exp.Column):
+    if _plain_column(xor.expression):
         if condition is xor:
             return True
         if not isinstance(condition, COMPARISONS) or xor.parent is not condition:
             return False
         other = condition.expression if condition.this is xor else condition.this
-        return isinstance(other, exp.Column | exp.Boolean)
+        return _plain_column(other) or isinstance(other, exp.Boolean)
 
     # b = (XOR(a, (N >= a) OR N) < a), where N is j NOT IN (0, 1).
     less = xor.parent
     either = xor.expression
     if not (
         isinstance(condition, exp.EQ)
-        and isinstance(condition.this, exp.Column)
+        and _plain_column(condition.this)
         and isinstance(less, exp.LT)
         and condition.expression is less
         and less.this is xor
-        and isinstance(less.expression, exp.Column)
+        and _plain_column(less.expression)
         and less.expression.name == xor.this.name
         and isinstance(either, exp.Or)
         and isinstance(either.this, exp.GTE)
-        and isinstance(either.this.expression, exp.Column)
+        and _plain_column(either.this.expression)
         and either.this.expression.name == xor.this.name
     ):
         return False
@@ -200,7 +205,7 @@ def _xor_filter(parts: joins.Parts) -> bool:
         all(
             isinstance(n, exp.Not)
             and isinstance(n.this, exp.In)
-            and isinstance(n.this.this, exp.Column)
+            and _plain_column(n.this.this)
             and n.this.expressions == [exp.Literal.number(0), exp.Literal.number(1)]
             for n in (first, second)
         )
@@ -223,9 +228,9 @@ def _group_xor(tree: exp.Expr) -> None:
         _wrap(less)
 
 
-def group_join_xor(dialect: str | None, parts: joins.Parts, *trees: exp.Expr) -> None:
+def group_join_xor(parts: joins.Parts, *trees: exp.Expr) -> None:
     """Keep one-end XOR filters together before the dialect writer expands them.
     The probe and the model that picks rows must apply the same condition."""
-    if dialect in vocabulary.flag_map("dialect_group_join_xor") and _xor_filter(parts):
+    if _xor_filter(parts):
         for tree in trees:
             _group_xor(tree)

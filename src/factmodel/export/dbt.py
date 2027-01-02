@@ -1069,13 +1069,10 @@ def _made(
         value = _one_text([column.sql(dialect, identify=True) for column in columns], dialect)
     if parsed.expression:
         condition = joins.condition(rel.join, source.id, name, source.id, name)
-        if (
-            condition.find(exp.Xor)
-            and model.origin(source.id) != entity.id
-            and rel.rows_with_more_than_one is None
-            and rel.status is None
+        if condition.find(exp.Xor) and probes.groups_join_xor(
+            rel, model.origin(source.id), entity.id, dialect
         ):
-            group_join_xor(dialect, joins.parts(rel.join, source.id, name), condition)
+            group_join_xor(joins.parts(rel.join, source.id, name), condition)
     else:
         sides = [build.column(end, field) for end, field in parsed.columns]
         equal = zip(sides[::2], sides[1::2], strict=True)

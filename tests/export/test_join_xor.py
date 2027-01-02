@@ -8,7 +8,9 @@ import psycopg
 import pytest
 
 from factmodel.export import dbt
+from factmodel.model import joins
 from factmodel.model.loader import Model
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Probe
 from factmodel.probes import fingerprint, generate
 from tests.adapters.helpers import PG_DSN
@@ -130,3 +132,24 @@ def test_nested_comparisons(tmp_path: Path, db: psycopg.Connection) -> None:
     model, probe = _model(tmp_path, MIXED)
     _measure(db, model, probe, probe)
     assert _rows(db, model, primary=True) == [(22, 2)]
+
+
+@pytest.mark.parametrize(
+    "change", [{"first_period": "meta.period"}, {"status": "unresolved", "missing": "later"}]
+)
+def test_a_skipped_relationship_keeps_the_original_join(
+    tmp_path: Path, change: dict[str, str]
+) -> None:
+    model, probe = _model(tmp_path, f"{XOR} = FALSE")
+    track, link = model.relationships["track.to-genre"]
+    assert track.source and isinstance(link.join, str)
+    links = [
+        rel.model_copy(update=change) if rel.key == link.key else rel for rel in track.relationships
+    ]
+    model.entities[track.id] = track.model_copy(update={"relationships": links})
+    docs, skipped = generate(model.entities, model.sources, {track.source: "postgres"})
+    assert any(skip.fact == probe.fact for skip in skipped)
+    assert not any(doc["fact"] == probe.fact for doc in docs)
+    sql = dbt.export(model, LAYERS["chinook"]).files["genre_at_track.sql"]
+    original = joins.condition(link.join, "track", "genre", "track", "genre")
+    assert sql.endswith(f"  on {sql_of(original, 'postgres', identify=True)}\n")

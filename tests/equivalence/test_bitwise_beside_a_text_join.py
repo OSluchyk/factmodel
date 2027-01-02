@@ -74,6 +74,16 @@ ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
         "abc522",
         REFUSED,
     ),
+    "two numbers with an operator beside": (
+        "CONCAT(item.s, item.i & 3, item.i || item.j)",
+        "abc225",
+        REFUSED,
+    ),
+    "two numbers between two operations": (
+        "CONCAT(item.i & 3, '-', CONCAT(item.j, item.k), item.i | 1)",
+        "2-533",
+        REFUSED,
+    ),
     "two numbers": ("CONCAT(item.s, CONCAT(item.i, item.i & 3))", "abc22", REFUSED),
 }
 # a bitwise operator stands after a text join: DuckDB gave these a value
@@ -206,6 +216,7 @@ def test_the_rest_keeps_its_outcome(name: str, engine: str) -> None:
     [
         ("CONCAT(item.i & 3, '-', CONCAT(item.j, item.k))", "2-53"),
         ("CONCAT(item.i & 3, '-', item.j || item.k)", "2-53"),
+        ("CONCAT(item.i & 3 || item.t, '-', item.i || item.j)", "27-25"),
         ("CONCAT(CONCAT(item.i & 3, item.s), item.j || item.k)", "2abc53"),
     ],
 )

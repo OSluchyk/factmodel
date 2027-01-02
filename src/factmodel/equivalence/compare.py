@@ -338,9 +338,10 @@ def _parenthesise_concats_of_bitwise(tree: exp.Expr) -> None:
     rank, read from the left. The call gets its parentheses wherever it stands: what sqlglot
     writes around it cannot be told from the tree, as ``SAFE_DIVIDE`` becomes a ``/``.
 
-    A ``||`` or ``CONCAT`` in an argument gets them too, unless the operation stands first: that
-    text was read right, and PostgreSQL joins two numbers after a text but not alone. An argument
-    that is another operation is left as it is, and so is a call with one argument."""
+    A ``||`` or ``CONCAT`` in an argument gets them too, unless the only operation stands first:
+    PostgreSQL joins two numbers after a text but not alone, so such a text had a value there. An
+    argument that is another operation is left as it is, and so is a call with one argument that
+    stands in no longer one."""
     calls = [call for call in tree.find_all(exp.Concat) if _is_concat(call)]
     for call, joined in [(call, _joined(call)) for call in calls if len(call.expressions) > 1]:
         operations = [part for part in joined if isinstance(part, BITWISE)]

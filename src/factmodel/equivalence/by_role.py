@@ -20,6 +20,7 @@ in some form (D-068).
 """
 
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
 from itertools import count
 from typing import Protocol
 
@@ -32,6 +33,8 @@ from factmodel.model.types import Layer, LayerEntity
 
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
+UNREAD = "factmodel unread"  # the name of a CTE that nothing reads; an id has no space
+PLACE = "factmodel_place"  # on a CTE: its place among those of the query
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
 DECIDING = (
@@ -103,6 +106,39 @@ def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
     return layer.model_copy(update={"entities": entities, **left_out})
 
 
+def unread(tree: exp.Expr, layer: Layer) -> dict[int, str]:
+    """The CTEs that no table reads and that have a name the layer reads an entity by, as their
+    places among the CTEs of ``tree``, each with a name to give it. ``bind`` writes the table of
+    the entity under the name of the layer, and the table would then be read as the CTE. The new
+    name is one that no entity id can be, and it is not counted on from the old one, so no table
+    that gets a name later meets it or gets another one for it. Names are in lower case."""
+    names = {item.name for item in layer.entities}
+    read = {id(cte_of(table)) for table in tree.find_all(exp.Table)}
+    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)})
+    return {
+        at: fresh(UNREAD)
+        for at, cte in enumerate(tree.find_all(exp.CTE))
+        if cte.alias in names and id(cte) not in read
+    }
+
+
+def renamed(tree: exp.Expr, names: dict[int, str]) -> exp.Expr:
+    """A copy of ``tree`` with the CTEs at these places under these names."""
+    copy = tree.copy()
+    for at, cte in enumerate(list(copy.find_all(exp.CTE))):
+        cte.meta[PLACE] = at
+        if at in names:
+            cte.args["alias"].set("this", exp.to_identifier(names[at]))
+    return copy
+
+
+def in_marked(tree: exp.Expr) -> set[int]:
+    """The places of the CTEs in the subqueries that ``mark_rules`` took for those of a rule."""
+    places = {id(cte): at for at, cte in enumerate(tree.find_all(exp.CTE))}
+    selects = [t.find_ancestor(exp.Select) for t in tree.find_all(exp.Table) if IN_A_RULE in t.meta]
+    return {places[id(c)] for s in selects if s is not None for c in s.find_all(exp.CTE)}
+
+
 def bind(
     tree: exp.Expr,
     layer: Layer,
@@ -111,9 +147,10 @@ def bind(
 ) -> tuple[str, ...]:
     """Name each table of ``tree`` by the role it is read in, in place, and give the entities of
     the tables whose role the query does not say. ``said`` is what the query names a table; it is
-    kept on each table that gets another name. A CTE or another table whose own name is that of a
-    role gets another one, so that the name stands for the role alone. ``mark_rules`` comes first:
-    a table in a current-row rule reads no role."""
+    kept on each table that gets another name. A CTE that a table reads, or another table, whose own
+    name is that of a role gets another one, so that no table of that name is
+    read for the role.
+    ``mark_rules`` comes first: a table in a current-row rule reads no role."""
     items: dict[str, list[LayerEntity]] = {}
     for item in layer.entities:
         items.setdefault(item.entity, []).append(item)
@@ -503,22 +540,8 @@ def _applied(
     if tree is None:
         return UNREAD_RULE
     fields = {f for c in tree.find_all(exp.Column) if not _inner(c, tree) for f in _path(c)}
-    asked = frozenset(_text(part, lambda _: True, entity_of) or "" for part in conjuncts(tree))
-
-    def own(at: Scope) -> Callable[[exp.Column], bool]:
-        return lambda column: columns.source(at, column.table) is table
-
-    texts: dict[int, str] = {}
-    for at in scopes:
-        where = at.expression.args.get("where")
-        written = [j.args.get("on") for j in at.find_all(exp.Join)]
-        for condition in [*written, where.this if where is not None else None]:
-            for part in conjuncts(condition) if condition is not None else ():
-                if _names_a_cte(part):
-                    continue
-                text = _text(part, own(at), entity_of)
-                if text is not None:
-                    texts[id(part)] = text
+    asked = _asked(tree, entity_of)
+    texts = {id(part): text for part, text in _texts(table, scopes, columns, entity_of)}
     if asked <= set(texts.values()):
         try:
             kept = Walk(scopes, texts, [asked], {alias}).keeps(scope, alias)
@@ -528,6 +551,95 @@ def _applied(
     if not fields or conditions.may_test(table, fields):
         return OTHERWISE
     return NO_RULE
+
+
+def _asked(rule: exp.Expr, entity_of: EntityOf) -> frozenset[str]:
+    """The texts of the parts of a rule that hold together."""
+    return frozenset(_text(part, lambda _: True, entity_of) or "" for part in conjuncts(rule))
+
+
+def _texts(
+    table: exp.Table, scopes: list[Scope], columns: Columns, entity_of: EntityOf
+) -> Iterator[tuple[exp.Expr, str]]:
+    """The parts of the conditions of a query that are about a table alone, with their texts."""
+
+    def own(at: Scope) -> Callable[[exp.Column], bool]:
+        return lambda column: columns.source(at, column.table) is table
+
+    for at in scopes:
+        where = at.expression.args.get("where")
+        written = [j.args.get("on") for j in at.find_all(exp.Join)]
+        for condition in [*written, where.this if where is not None else None]:
+            for part in conjuncts(condition) if condition is not None else ():
+                if _names_a_cte(part):
+                    continue
+                text = _text(part, own(at), entity_of)
+                if text is not None:
+                    yield part, text
+
+
+def may_be_rules(
+    tree: exp.Expr, items: Iterable[LayerEntity], is_table_of: IsTableOf
+) -> list[set[int]]:
+    """The places of the CTEs in the conditions of a query that may be a part of a current-row
+    rule with a CTE: they hold CTEs of the same names. A condition may stand in another one, where
+    a CTE of the outer one may hide a table of the inner one. So the first set is of those that
+    stand in no other, the next of those that stand in one, and so on."""
+
+    def called(part: exp.Expr) -> tuple[str, ...]:
+        return tuple(sorted(cte.alias.lower() for cte in part.find_all(exp.CTE)))
+
+    rules = [rule for item in items if (rule := _rule(item, is_table_of)) is not None]
+    names = {called(part) for rule in rules for part in conjuncts(rule)} - {()}
+    if not names:
+        return []
+    conditions = [where.this for where in tree.find_all(exp.Where)]
+    conditions += [on for join in tree.find_all(exp.Join) if (on := join.args.get("on"))]
+    parts = [part for c in conditions for part in conjuncts(c) if called(part) in names]
+    asked = {id(part) for part in parts}
+    places = {id(cte): at for at, cte in enumerate(tree.find_all(exp.CTE))}
+    found: dict[int, set[int]] = {}
+    for part in parts:
+        depth, node = 0, part.parent
+        while node is not None:
+            depth += id(node) in asked
+            node = node.parent
+        found.setdefault(depth, set()).update(places[id(c)] for c in part.find_all(exp.CTE))
+    return [found[depth] for depth in sorted(found)]
+
+
+@dataclass
+class RuleCtes:
+    """Finds the CTEs of a query that stand in a current-row rule of a table as the model has it,
+    by their places (``PLACE``). Not ``whole``: in a part of the rule, where the rest of it may not
+    be there."""
+
+    whole: bool
+    places: set[int] = field(default_factory=set)
+
+    def find(
+        self,
+        items: Iterable[LayerEntity],
+        scopes: list[Scope],
+        columns: Columns,
+        entity_of: EntityOf,
+        is_table_of: IsTableOf,
+    ) -> None:
+        for item in items:
+            rule = _rule(item, is_table_of)
+            if rule is None:
+                continue
+            asked = _asked(rule, entity_of)
+            for table in (t for scope in scopes for t in joined(scope).values()):
+                if not (
+                    isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
+                ):
+                    continue
+                parts = list(_texts(table, scopes, columns, entity_of))
+                if self.whole and not asked <= {text for _, text in parts}:
+                    continue
+                ctes = [c for part, text in parts if text in asked for c in part.find_all(exp.CTE)]
+                self.places |= {cte.meta[PLACE] for cte in ctes if PLACE in cte.meta}
 
 
 def _decides(column: exp.Column) -> bool:

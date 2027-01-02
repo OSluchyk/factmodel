@@ -801,6 +801,54 @@ def test_the_accepted_run_may_not_count_such_a_reference_as_passed(
     assert [(c, m.split("'")[1]) for c, m in found if c != code] == rest
 
 
+UNREAD = "WITH current_person AS (SELECT 1 AS sk) "
+PICKED = "SELECT SUM(visit.amount) FROM visit JOIN person AS person_at_visit ON "
+
+
+@pytest.mark.parametrize(
+    ("query", "codes"),
+    [
+        (UNREAD.replace("sk", "person_id") + NO_RULE, {"missing_current_rule"}),
+        # the CTE has no such field, so the run recorded a field that it could not find
+        (UNREAD + NO_RULE, {"inconsistent_accepted"}),
+        (
+            f"WITH current_person AS ({ASKS['persons-now'].replace('COUNT(DISTINCT ', '(')}) "
+            + NO_RULE,
+            {"missing_current_rule"},
+        ),
+        (UNREAD + ASKS["persons-now"], {"inconsistent_accepted"}),
+        (
+            "WITH person_at_visit AS (SELECT 1 AS person_id) "
+            + PICKED
+            + "visit.person_id = person_at_visit.person_id",
+            {"missing_picking_join"},
+        ),
+        # it has the rule and the join, and the join may drop visits
+        (
+            UNREAD.replace("sk", "person_id, 1 AS valid_to")
+            + "SELECT SUM(visit.amount) FROM visit JOIN person AS current_person ON "
+            + ON_NOW,
+            {"dropped_reference"},
+        ),
+    ],
+)
+def test_the_accepted_run_that_took_the_table_of_a_role_for_an_unread_cte(
+    tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch, query: str, codes: set[str]
+) -> None:
+    """The run was made when such a CTE kept its name, so the gate reads the reference in another
+    way. The check of the numbers comes first, so what is missing is named where they agree."""
+    root = _with_roles(tmp_path)
+    _item(root, "asked", query)
+    consumer = root / "consumers" / "visits" / "compile.py"
+    asks = {**ASKS, "asked": query}
+    consumer.write_text(f"def compile(request, layer):\n    return {asks!r}[request['asks']]\n")
+    with monkeypatch.context() as patched:
+        patched.setattr(tracing, "_hiding_nothing", lambda tree, *_: tree, raising=False)
+        _accept(root)
+        assert _issues(root) == []
+    assert {code for code, _ in _issues(root)} == codes
+
+
 # 4 visits of persons who live, or lived, in MA or CA; with the rule 1
 GIVEN_OUT = (
     "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {} FROM person AS current_person "

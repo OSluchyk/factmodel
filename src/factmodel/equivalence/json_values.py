@@ -1,11 +1,13 @@
 """Where a query reads the value of a ``JSON_EXTRACT`` with several paths, and what it is there.
 
 A query can give the value a name and read it in another place. A column is followed to what it
-stands for through the sources of its own query, so a column of the same name elsewhere is another
-one. What cannot be followed, such as a column of a table, is taken for no value of a call."""
+can stand for through the sources of its own query, so a column of the same name elsewhere is
+another one. The columns of a table are not known here. Where one of them could hide a name that
+the query gives, the value may be read, and only the engine knows what the column is."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import takewhile
 
 from sqlglot import exp
 
@@ -22,26 +24,17 @@ class Kind:
 JSON = Kind("json")
 LIST, MAP, STRUCT = "list", "map", "struct"
 
-# what an output of a query stands for: an expression, or an item of it after UNNEST
+# what an output of a query can stand for: an expression, or an item of it after UNNEST
 Origin = tuple[exp.Expr, bool]
 Output = tuple[str, list[Origin]]
+# the name of the output for columns that are not known, with what they can stand for
+REST = "*"
 
 _SAME = (
     exp.Paren | exp.Max | exp.Min | exp.AnyValue | exp.First | exp.Last | exp.FirstValue
-    | exp.LastValue | exp.Lag | exp.Lead | exp.NthValue | exp.Nullif | exp.Window | exp.Filter
-    | exp.IgnoreNulls | exp.RespectNulls | exp.Order | exp.Distinct | exp.ArraySlice
-    | exp.ArrayConcat | exp.ArrayReverse | exp.ArrayDistinct
+    | exp.LastValue | exp.Window | exp.Filter | exp.IgnoreNulls | exp.RespectNulls
 )  # fmt: skip
 _JSON = exp.ParseJSON | exp.JSONObject | exp.JSONArray | exp.JSONObjectAgg | exp.JSONArrayAgg
-_JSON_NAMES = {
-    *("to_json", "array_to_json", "row_to_json", "json_array", "json_object"),
-    *("json_merge_patch", "json_group_array", "json_group_object"),
-}
-_LIST_NAMES = {
-    *("reverse", "sort", "reverse_sort", "distinct", "slice", "concat", "cat", "filter"),
-    *("resize", "append", "push_back"),
-}
-_ITEM_NAMES = {"extract", "element", "first", "last"}
 
 
 def above(node: exp.Expr) -> Iterator[exp.Expr]:
@@ -55,175 +48,283 @@ def _column_names(source: exp.Expr) -> list[str]:
     return [c.name.lower() for c in alias.columns] if isinstance(alias, exp.TableAlias) else []
 
 
+def _flat(source: exp.Expr) -> Iterator[exp.Expr]:
+    """A source and what is joined to it in parentheses."""
+    if (
+        isinstance(source, exp.Subquery)
+        and not isinstance(source.this, exp.Select | exp.SetOperation)
+        and not source.alias
+    ):
+        yield from _flat(source.this)
+    else:
+        yield source
+    for join in source.args.get("joins") or []:
+        yield from _flat(join.this)
+
+
 def _sources(query: exp.Expr) -> list[exp.Expr]:
     first = query.args.get("from_")
     joined = [*(query.args.get("joins") or []), *(query.args.get("laterals") or [])]
     found = [first.this] if first else []
-    return found + [one.this if isinstance(one, exp.Join) else one for one in joined]
+    found += [one.this if isinstance(one, exp.Join) else one for one in joined]
+    return [one for source in found for one in _flat(source)]
+
+
+def _once(origins: Iterable[Origin]) -> list[Origin]:
+    return list({(id(one), item): (one, item) for one, item in origins}.values())
+
+
+def _all(columns: list[Output]) -> list[Origin]:
+    return _once(origin for _, origins in columns for origin in origins)
+
+
+def _named(names: list[str], columns: list[Output]) -> list[Output]:
+    """The columns under the names that an alias gives them, in order."""
+    found = [(name, _at(columns, place)) for place, name in enumerate(names)]
+    return found + [
+        one for place, one in enumerate(columns) if place >= len(names) or one[0] == REST
+    ]
+
+
+def _known(columns: list[Output]) -> int:
+    """How many columns stand before one that is not known."""
+    return next((i for i, (name, _) in enumerate(columns) if name == REST), len(columns))
+
+
+def _at(columns: list[Output], place: int) -> list[Origin]:
+    """What the column at a place can stand for."""
+    known = _known(columns)
+    return _all(columns[place : place + 1] if place < known else columns[known:])
+
+
+def _of_name(columns: list[Output], name: str) -> tuple[list[Origin] | None, bool]:
+    """What the first column of a name can stand for, and whether that is sure."""
+    rest: list[Origin] = []
+    sure = True
+    for one, origins in columns:
+        if one == name:
+            return _once(rest + origins), sure
+        if one == REST:
+            rest, sure = _once(rest + origins), False
+    return (None if sure else rest), sure
+
+
+_FROM = ("from_", "joins", "laterals")
 
 
 class Values:
     """What each expression of a tree is. ``call`` says whether a node is a call, and ``matches``
-    whether a path alone gives a list. The tree must not change while it is asked."""
+    whether its path alone gives a list. The tree must not change while it is asked."""
 
     def __init__(self, call: Callable[[exp.Expr], bool], matches: Callable[[exp.Expr], bool]):
         self._call, self._matches = call, matches
         self._kinds: dict[int, Kind | None] = {}
         self._reads: dict[int, bool] = {}
-        self._outputs: dict[int, list[Output] | None] = {}
-        self._origins: dict[int, list[Origin]] = {}
+        self._outputs: dict[int, list[Output]] = {}
+        self._origins: dict[int, tuple[list[Origin], bool]] = {}
 
     # --- names
 
-    def outputs(self, query: exp.Expr | None) -> list[Output] | None:
-        """The columns that a query gives, in order. None when they are not all known."""
-        if query is None:
-            return None
+    def outputs(self, query: exp.Expr) -> list[Output]:
+        """The columns that a query gives, in order."""
+        branches = [query]
+        while isinstance(branches[-1], exp.SetOperation):
+            branches.append(branches[-1].this)
+        for one in reversed(branches[1:]):  # a long UNION is as deep as it is long
+            if id(one) not in self._outputs and isinstance(one, exp.SetOperation):
+                self._outputs[id(one)] = [(REST, [])]
+                self._outputs[id(one)] = self._outputs_of(one)
         if id(query) not in self._outputs:
-            self._outputs[id(query)] = None  # a query that reads itself
+            self._outputs[id(query)] = [(REST, [])]  # a query that reads itself
             self._outputs[id(query)] = self._outputs_of(query)
         return self._outputs[id(query)]
 
-    def _outputs_of(self, query: exp.Expr) -> list[Output] | None:
-        if isinstance(query, exp.Subquery) and not query.args.get("pivots"):
-            return self.outputs(query.this)
+    def _outputs_of(self, query: exp.Expr) -> list[Output]:
+        if isinstance(query, exp.Subquery):
+            return self._columns(query)
         if isinstance(query, exp.SetOperation):
             left, right = self.outputs(query.this), self.outputs(query.expression)
-            if left is None or right is None:
-                # the first branch of a recursive query says what its columns are
-                return left
             if query.args.get("by_name"):
-                others = dict(right)
-                known = {name for name, _ in left}
-                more = [one for one in right if one[0] not in known]
-                return [(name, found + others.get(name, [])) for name, found in left] + more
-            return [(a[0], a[1] + b[1]) for a, b in zip(left, right, strict=False)]
+                both = [(n, found + (_of_name(right, n)[0] or [])) for n, found in left]
+                return both + [one for one in right if one[0] not in dict(left)]
+            known = _known(left)
+            return [
+                (name, _once(found + (_at(right, place) if place < known else _all(right[known:]))))
+                for place, (name, found) in enumerate(left)
+            ]
         if not isinstance(query, exp.Select):
-            return None
+            return [(REST, [(query, False)])]
+        return [found for one in query.expressions for found in self._given(query, one)]
+
+    def _given(self, query: exp.Select, one: exp.Expr) -> list[Output]:
+        """The columns that one expression of a SELECT gives."""
+        value = one.unalias()
+        if isinstance(value, exp.Columns):
+            return [(REST, self._everything(query))]
+        if isinstance(value, exp.Unnest | exp.Explode):
+            # a struct gives a column for each field
+            return [(one.alias_or_name.lower(), [(value, False)]), (REST, [(value, False)])]
+        if not one.is_star:
+            return [(one.alias_or_name.lower(), [(value, False)])]
+        star = one.this if isinstance(one, exp.Column) else one
+        table = one.table.lower() if isinstance(one, exp.Column) else ""
+        out = {c.name.lower() for c in star.args.get("except_") or []}
+        new = {c.alias.lower(): c.this for c in star.args.get("replace") or []}
+        renamed = {c.this.name.lower(): c.alias.lower() for c in star.args.get("rename") or []}
+        sources = [s for s in _sources(query) if table in ("", s.alias_or_name.lower())]
+        if not sources:  # the fields of a struct
+            return [(REST, self._everything(query))]
         found: list[Output] = []
-        for one in query.expressions:
-            if one.is_star:
-                star = one.this if isinstance(one, exp.Column) else one
-                table = one.table.lower() if isinstance(one, exp.Column) else ""
-                out = {c.name.lower() for c in star.args.get("except_") or []}
-                new = {c.alias.lower(): c.this for c in star.args.get("replace") or []}
-                renamed = {
-                    c.this.name.lower(): c.alias.lower() for c in star.args.get("rename") or []
-                }
-                for source in _sources(query):
-                    if table in ("", source.alias_or_name.lower()):
-                        columns = self._columns(source)
-                        if columns is None:
-                            return None
-                        found += [
-                            (renamed.get(name, name), [(new[name], False)] if name in new else one)
-                            for name, one in columns
-                            if name not in out
-                        ]
-            else:
-                found.append((one.alias_or_name.lower(), [(one.unalias(), False)]))
+        for source in sources:
+            for name, origins in self._columns(source):
+                if name == REST:
+                    found += [(one, [(value, False)]) for one, value in new.items()]
+                    found.append((REST, origins))
+                elif name not in out:
+                    given = [(new[name], False)] if name in new else origins
+                    found.append((renamed.get(name, name), given))
         return found
 
-    def _columns(self, source: exp.Expr) -> list[Output] | None:
+    def _everything(self, query: exp.Expr) -> list[Origin]:
+        return [one for source in _sources(query) for one in _all(self._columns(source))]
+
+    def _columns(self, source: exp.Expr) -> list[Output]:
+        """The columns of a source of a query."""
         names = _column_names(source)
-        columns: list[Output] | None
-        if source.args.get("pivots"):
-            return None
+        columns: list[Output]
         if isinstance(source, exp.Values):
             rows = [row.expressions for row in source.expressions if isinstance(row, exp.Tuple)]
             width = min(map(len, rows), default=0)
             columns = [(f"col{i}", [(row[i], False) for row in rows]) for i in range(width)]
         elif isinstance(source, exp.Unnest):
             columns = [("unnest", [(one, True)]) for one in source.expressions]
-        elif isinstance(source, exp.Lateral):
-            columns = self._columns(source.this) if isinstance(source.this, exp.Unnest) else None
-            columns = columns or self.outputs(source.this)
+            columns.append((REST, [(one, True) for one in source.expressions]))
+        elif isinstance(source, exp.Lateral | exp.Subquery):
+            inner = source.this
+            held = inner if isinstance(inner, exp.Query) else None
+            if isinstance(inner, exp.Subquery | exp.Table | exp.Unnest | exp.Values):
+                columns = [one for part in _flat(inner) for one in self._columns(part)]
+            else:
+                columns = self.outputs(held) if held else [(REST, [(inner, False)])]
         elif isinstance(source, exp.Table):
             columns = self._with(source)
         else:
             columns = self.outputs(source)
-        if columns is None:
-            return None
-        return [(name, one[1]) for name, one in zip(names, columns, strict=False)] + columns[
-            len(names) :
-        ]
+        if source.args.get("pivots"):
+            columns = [(REST, _all(columns))]
+            pivots = source.args["pivots"]
+            names = names or [name for one in pivots for name in _column_names(one)]
+        return _named(names, columns)
 
-    def _with(self, table: exp.Expr) -> list[Output] | None:
-        """The columns of a table that a WITH around it defines."""
-        if table.args.get("db"):
-            return None
-        for holder in above(table):
+    def _with(self, table: exp.Expr) -> list[Output]:
+        """The columns of a table, known where a WITH around it defines it."""
+        if isinstance(table.this, exp.Func):
+            return [(REST, [(table.this, False)])]
+        below: exp.Expr = table
+        inside: exp.Expr | None = None  # the query of a WITH in which the table stands
+        for holder in above(table) if not table.args.get("db") else ():
+            inside = holder if isinstance(holder, exp.CTE) else inside
             clause = holder.args.get("with_")
-            for one in clause.expressions if clause else []:
+            visible = list(clause.expressions) if clause else []
+            if clause is not None and below is clause:
+                place = next(i for i, one in enumerate(visible) if one is inside)
+                visible = visible[: place + bool(clause.args.get("recursive"))]
+            for one in visible:
                 if one.alias.lower() == table.name.lower():
-                    names, columns = _column_names(one), self.outputs(one.this)
-                    if columns is None:
-                        return None
-                    head = [(name, c[1]) for name, c in zip(names, columns, strict=False)]
-                    return head + columns[len(names) :]
-        return None
+                    return _named(_column_names(one), self.outputs(one.this))
+            below = holder
+        return [(REST, [])]
 
-    def origins(self, column: exp.Column) -> list[Origin]:
-        """The expressions that a column stands for. None when it is not known."""
+    def origins(self, column: exp.Expr) -> tuple[list[Origin], bool]:
+        """The expressions that a column can stand for, and whether these are all of them."""
         if id(column) not in self._origins:
-            self._origins[id(column)] = []  # a column that stands for itself
+            self._origins[id(column)] = [], False  # a column that stands for itself
             self._origins[id(column)] = self._origins_of(column)
         return self._origins[id(column)]
 
-    def _origins_of(self, column: exp.Column) -> list[Origin]:
-        name, table = column.name.lower(), column.args.get("table")
-        parts = [part.name.lower() for part in column.parts]
+    def _origins_of(self, column: exp.Expr) -> tuple[list[Origin], bool]:
+        columns = column.parts if isinstance(column, exp.Column) else [column]
+        parts = [part.name.lower() for part in columns]
         below: exp.Expr = column
+        found: list[Origin] = []
+        passed = {id(column)}
         for holder in above(column):
-            if isinstance(holder, exp.SetOperation) and below.arg_key not in ("this", "expression"):
-                return dict(self.outputs(holder) or []).get(name, [])
-            if isinstance(holder, exp.Select):
-                sources, hidden = _sources(holder), False
-                for source in sources:
-                    if table and source.alias_or_name.lower() != table.name.lower():
-                        continue
-                    columns = self._columns(source)
-                    hidden = hidden or columns is None
-                    found = dict(columns or []).get(name)
-                    if found is not None:
-                        return found
-                if hidden:
-                    return []
-                if not table:
-                    for one in holder.expressions:
-                        if (
-                            one is not below
-                            and isinstance(one, exp.Alias)
-                            and one.alias.lower() == name
-                        ):
-                            return [(one.this, False)]
-                elif len(parts) > 1:  # a field of a column: q.x.y or x.y
-                    for source in sources:
-                        for start in (0, 1):
-                            if start and source.alias_or_name.lower() != parts[0]:
-                                continue
-                            held = dict(self._columns(source) or [])
-                            if len(parts) > start + 1 and parts[start] in held:
-                                return [
-                                    (one, False)
-                                    for origin, item in held[parts[start]]
-                                    for one in self._field(origin, parts[start + 1 :], item)
-                                ]
+            more: list[Origin] | None = None
+            sure = True
+            if isinstance(holder, exp.Lambda):
+                if parts[0] in {one.name.lower() for one in holder.expressions}:
+                    call = holder.parent
+                    values = call.iter_expressions() if call else ()
+                    return [(one, True) for one in values if one is not holder], False
+            elif isinstance(holder, exp.SetOperation):
+                if below.arg_key not in ("this", "expression", "with_"):
+                    more, sure = _of_name(self.outputs(holder), parts[-1])
+            elif isinstance(holder, exp.Select) and below.arg_key != "with_":
+                more, sure = self._in(holder, parts, below, passed)
+            found += more or []
+            if more is not None and sure:
+                return found, len(found) == len(more)
             below = holder
-        return []
+            passed.add(id(holder))
+        return found, False
 
-    def _field(self, value: exp.Expr, names: list[str], item: bool) -> list[exp.Expr]:
+    def _in(
+        self, query: exp.Select, parts: list[str], below: exp.Expr, passed: set[int]
+    ) -> tuple[list[Origin] | None, bool]:
+        """What a name can stand for in one query. None when nothing there has the name."""
+        found: list[Origin] = []
+        seen = _sources(query)
+        if below.arg_key in _FROM:  # a source sees the ones before it
+            seen = list(takewhile(lambda one: id(one) not in passed, seen))
+        sources = [(one.alias_or_name.lower(), self._columns(one)) for one in seen]
+        hidden = False  # a column that is not known can have the name
+        for place in range(len(parts)):
+            for alias, columns in sources:
+                if alias != parts[place]:
+                    continue
+                if place + 1 == len(parts):  # a whole row
+                    return (_all(columns), False) if place == 0 else (None, True)
+                held, known = _of_name(columns, parts[place + 1])
+                if held is None:
+                    return _all(columns), False
+                return self._field(held, parts[place + 2 :], known)
+        given = [
+            (one.this, False)
+            for one in (query.expressions if below.arg_key not in _FROM else [])
+            if one is not below and isinstance(one, exp.Alias) and one.alias.lower() == parts[0]
+        ]
+        for _, columns in sources:
+            held, sure = _of_name(columns, parts[0])
+            if held is not None and sure:
+                both = bool(given) and below.arg_key == "order"
+                more, sure = self._field(held + (given if both else []), parts[1:], not both)
+                return found + more, sure and not hidden
+            if held is not None:
+                found, hidden = found + held, True
+        if given:
+            more, sure = self._field(given[:1], parts[1:], True)
+            return found + more, sure and not hidden
+        return (found, False) if hidden else (None, True)
+
+    def _field(
+        self, origins: list[Origin], names: list[str], sure: bool
+    ) -> tuple[list[Origin], bool]:
         """What the fields of a struct hold, one in another."""
-        value = value.unnest() if isinstance(value, exp.Paren) else value
-        if isinstance(value, exp.Column) and not item:
-            return [one for v, i in self.origins(value) for one in self._field(v, names, i)]
-        if item or not isinstance(value, exp.Struct):
-            return []
-        for one in value.expressions:
-            if isinstance(one, exp.PropertyEQ) and one.this.name.lower() == names[0]:
-                inner = one.expression
-                return self._field(inner, names[1:], False) if names[1:] else [inner]
-        return []
+        if not names:
+            return origins, sure
+        found: list[Origin] = []
+        for origin, item in origins:
+            value = origin.unnest() if isinstance(origin, exp.Paren) else origin
+            more, known = [(value, True)], False
+            if isinstance(value, exp.Column) and not item:
+                held, known = self.origins(value)
+                more, known = self._field(held, names, known)
+            elif isinstance(value, exp.Struct) and not item:
+                for one in value.expressions:
+                    if isinstance(one, exp.PropertyEQ) and one.this.name.lower() == names[0]:
+                        more, known = self._field([(one.expression, False)], names[1:], True)
+            found, sure = found + more, sure and known
+        return found, sure
 
     # --- values
 
@@ -240,14 +341,17 @@ class Values:
             part = parts.pop()
             if self._call(part):
                 return True
-            if isinstance(part, exp.Column):
-                found = [one for one, _ in self.origins(part)]
+            if isinstance(part, exp.Column) or (part is node and isinstance(part, exp.Identifier)):
+                found = self.origins(part)[0]
+            elif isinstance(part, exp.Columns):
+                query = part.parent_select
+                found = self._everything(query) if query else []
             elif isinstance(part, exp.Query):
-                found = [one for _, origins in self.outputs(part) or [] for one, _ in origins]
+                found = _all(self.outputs(part))
             else:
                 parts += part.iter_expressions()
                 continue
-            if any(self.reads(one) for one in found):
+            if any(self.reads(one) for one, _ in found):
                 return True
         return False
 
@@ -259,42 +363,45 @@ class Values:
             self._kinds[id(node)] = self._kind_of(node)
         return self._kinds[id(node)]
 
-    def _first(self, nodes: list[exp.Expr | None]) -> Kind | None:
-        return next((kind for kind in map(self.kind, nodes) if kind), None)
+    def _agreed(self, kinds: list[Kind | None]) -> Kind | None:
+        return kinds[0] if kinds and all(one == kinds[0] for one in kinds) else None
 
-    def _from(self, origins: list[Origin]) -> Kind | None:
+    def _of_all(self, nodes: list[exp.Expr | None]) -> Kind | None:
+        """The kind of a value that is one of these."""
+        return self._agreed([self.kind(one) for one in nodes if not isinstance(one, exp.Null)])
+
+    def _from(self, origins: list[Origin], sure: bool) -> Kind | None:
+        kinds = []
         for origin, item in origins:
             kind = self.kind(origin)
             if item:
                 kind = kind.item if kind and kind.name == LIST else None
-            if kind:
-                return kind
-        return None
+            kinds.append(kind)
+        agreed = self._agreed(kinds)
+        # a key moves nothing, so a map stays one beside a column that is not known
+        return agreed if sure or (agreed and agreed.name == MAP) else None
 
     def _kind_of(self, node: exp.Expr) -> Kind | None:
         if self._call(node):
             return Kind(LIST, JSON)
         if isinstance(node, exp.Column):
-            return self._from(self.origins(node))
+            return self._from(*self.origins(node))
         if isinstance(node, exp.Query):
-            found = self.outputs(node) or []
-            return self._from(found[0][1]) if len(found) == 1 else None
+            found = self.outputs(node)
+            return self._from(found[0][1], True) if len(found) == 1 else None
         if isinstance(node, exp.JSONExtract):
-            listed = self._matches(node) or isinstance(node.expression, exp.Array)
-            return Kind(LIST, JSON) if listed else JSON
+            return self._extracted(node)
         if isinstance(node, _JSON):
             return JSON
         if isinstance(node, exp.Cast):
             return JSON if node.is_type(exp.DType.JSON) else None
         if isinstance(node, exp.Case):
             branches = [one.args.get("true") for one in node.args["ifs"]]
-            return self._first([*branches, node.args.get("default")])
-        if isinstance(node, exp.If):
-            return self._first([node.args.get("true"), node.args.get("false")])
+            return self._of_all([*branches, node.args.get("default") or exp.null()])
         if isinstance(node, exp.Coalesce):
-            return self._first([node.this, *node.expressions])
-        if isinstance(node, exp.Array | exp.List):
-            return Kind(LIST, self._first(list(node.expressions)))
+            return self._of_all([node.this, *node.expressions])
+        if isinstance(node, exp.Array):
+            return Kind(LIST, self._of_all(list(node.expressions)))
         if isinstance(node, exp.ArrayAgg):
             return Kind(LIST, self.kind(node.this))
         if isinstance(node, exp.Map):
@@ -303,17 +410,24 @@ class Values:
         if isinstance(node, exp.Struct):
             pairs = [one for one in node.expressions if isinstance(one, exp.PropertyEQ)]
             return Kind(STRUCT, None, {p.this.name.lower(): self.kind(p.expression) for p in pairs})
-        if isinstance(node, exp.Unnest | exp.Explode):
-            held = self.kind(node.expressions[0] if isinstance(node, exp.Unnest) else node.this)
-            return held.item if held and held.name == LIST else None
         if isinstance(node, exp.Dot):
             held = self.kind(node.this)
             return held.fields.get(node.expression.name.lower()) if held else None
         if isinstance(node, exp.Bracket):
             return self._taken(node)
-        if isinstance(node, exp.Anonymous):
-            return self._named(node)
-        return self.kind(node.this) if isinstance(node, _SAME) else None
+        if isinstance(node, _SAME) and not node.expressions:
+            return self.kind(node.this)
+        return None
+
+    def _extracted(self, node: exp.JSONExtract) -> Kind | None:
+        """A path that can match more than one value gives a list."""
+        if self._matches(node) or isinstance(node.expression, exp.Array):
+            return Kind(LIST, JSON)
+        path = node.expression
+        plain = isinstance(path, exp.JSONPath) and not path.find(
+            exp.JSONPathWildcard, exp.JSONPathRecursive, exp.JSONPathSlice, exp.JSONPathUnion
+        )
+        return JSON if plain else None
 
     def _taken(self, node: exp.Bracket) -> Kind | None:
         held = self.kind(node.this)
@@ -323,13 +437,3 @@ class Values:
         if held.name == STRUCT:
             return held.fields.get(index.name.lower())
         return held if held is JSON or isinstance(index, exp.Slice) else held.item
-
-    def _named(self, node: exp.Anonymous) -> Kind | None:
-        name = node.name.lower()
-        if name in _JSON_NAMES:
-            return JSON
-        first = self.kind(node.expressions[0]) if node.expressions else None
-        prefix, _, rest = name.partition("_")
-        if first is None or first.name != LIST or prefix not in ("list", "array"):
-            return None
-        return first.item if rest in _ITEM_NAMES else first if rest in _LIST_NAMES else None

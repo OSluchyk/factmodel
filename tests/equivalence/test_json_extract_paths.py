@@ -346,6 +346,84 @@ def test_what_reads_the_value_of_a_call(text: str) -> None:
     assert ask(render(f"SELECT CAST(({sql}) AS VARCHAR)"))[1] == [(str(READ[text]),)]
 
 
+# the columns of a table are not known when the text is written, so one of them could be ``x``
+TABLES = """
+CREATE TABLE t AS SELECT 1 AS i, 0 AS z, 'k' AS k, 9 AS d;
+CREATE TABLE has_x AS SELECT '[7, 8]'::JSON AS x, 1 AS i;
+"""
+X = "(SELECT *, V AS x FROM t) AS q"
+OVER_TABLE = {
+    f"SELECT x[i] FROM {X}": "[7,8]",
+    f"SELECT q.x[i][z] FROM {X}": "7",
+    f"SELECT x[1][1] FROM {X}": "8",
+    f"SELECT CONCAT('x', x[0] = '2') FROM {X}": "xtrue",
+    f"SELECT i FROM {X} WHERE x[z] = '2'": "1",
+    f"SELECT MAX(x[i]) FROM {X} GROUP BY x[i]": "[7,8]",
+    "WITH a AS (SELECT t.*, V AS x FROM t), b AS (SELECT * FROM a) SELECT x[i] FROM b": "[7,8]",
+    "SELECT x[i] FROM (SELECT *, V AS x FROM range(1, 2) AS r(i)) AS q": "[7,8]",
+    "SELECT y[i] FROM (SELECT i, t.*, V FROM t) AS q(i, a, b, c, e, y)": "[7,8]",
+    "SELECT x[i] FROM (SELECT i, V AS x FROM t UNION SELECT * FROM (SELECT i, NULL FROM t))"
+    " WHERE x[0] = '2'": "[7,8]",
+    "SELECT w FROM (SELECT V AS x, x[i] AS w FROM t) AS q": "[7,8]",
+    "SELECT w FROM (SELECT V AS x, CONCAT('x', x[0] = '2') AS w FROM t) AS q": "xtrue",
+    "SELECT x[1] FROM (SELECT V AS x FROM t WHERE x[z] = '2') AS q": "[7,8]",
+    "SELECT (SELECT MAX(x[i]) FROM t) FROM (SELECT V AS x) AS q": "[7,8]",
+    "SELECT x[i] FROM (SELECT *, V AS y FROM has_x) AS q": "8",
+    "SELECT m[k] FROM (SELECT *, MAP(['k'], [V[0]]) AS m FROM t) AS q": "2",
+    "SELECT x[1][k] FROM (SELECT *, JSON_EXTRACT('{\"k\": 5}', '$.a', '$') AS x FROM t) AS q": "5",
+    "SELECT CONCAT('n', n = 1) FROM (SELECT COUNT(*) AS n FROM t WHERE V[0] = '2') AS q": "ntrue",
+    # the first of two columns of a name
+    "WITH q AS (SELECT * FROM (SELECT V AS x, 1 AS i) AS a, (SELECT 'n' AS x) AS b) "
+    "SELECT x[i] FROM q": "[7,8]",
+    "WITH q AS (SELECT * FROM (SELECT MAP([1], [7]) AS x, 1 AS i) AS a, (SELECT V AS x) AS b) "
+    "SELECT x[i] FROM q": "7",
+    # sources in parentheses, and a WITH that reads the one around it
+    "WITH a AS (SELECT V AS x), b AS (SELECT 1 AS i) SELECT x[i] FROM (a CROSS JOIN b)": "[7,8]",
+    "SELECT q.x[t.i] FROM ((SELECT V AS x) AS q JOIN t ON TRUE)": "[7,8]",
+    "WITH a AS (SELECT V AS x, 1 AS i) "
+    "SELECT * FROM (WITH a AS (SELECT * FROM a) SELECT x[i] FROM a) AS q": "[7,8]",
+    # only DuckDB knows what these give
+    "SELECT CAST(V AS VARCHAR[])[i] FROM t": "[7,8]",
+    "SELECT TRY_CAST(V AS VARCHAR[])[1] FROM t": "[7,8]",
+    "SELECT (V || V)[i] FROM t": "[7,8]",
+    "SELECT MAX_BY(V, i)[MAX(i)] FROM t": "[7,8]",
+    "SELECT STRUCT_PACK(a := V).a[i] FROM t": "[7,8]",
+    "SELECT MAX(V, 1)[0][1] FROM t": "[7,8]",
+    "SELECT JSON_EXTRACT(V[1], '$[*]')[1]": "8",
+    "SELECT (V[1] -> '$')[1]": "8",
+    "SELECT (CASE WHEN i = 1 THEN V ELSE '[9]'::JSON END)[z] FROM t": "2",
+    "SELECT COALESCE(V[1], TO_JSON(V))[i] FROM t": "8",
+    "SELECT SPLIT(CONCAT(V[0]::VARCHAR, ',b'), ',')[i] FROM t": "b",
+    "SELECT CAST(V[0] AS VARCHAR)[z] FROM t": "2",
+}
+
+
+@pytest.mark.parametrize("text", OVER_TABLE)
+def test_what_reads_the_value_over_a_table(text: str) -> None:
+    sql = re.sub(r"\bV\b", lambda _: VALUE, text)
+    with duckdb.connect() as con:
+        con.execute(TABLES)
+        rows = con.execute(render(f"SELECT CAST(({sql}) AS VARCHAR)")).fetchall()
+    assert rows == [(OVER_TABLE[text],)]
+
+
+def test_a_column_of_a_table_beside_the_value_is_written_as_before() -> None:
+    sql = f"SELECT l[i], l[1] FROM (SELECT *, {VALUE} AS x FROM t) AS q"
+    assert render(sql).startswith('SELECT "l"["i"], "l"[2] FROM')
+
+
+def test_indexes_one_in_another_end() -> None:
+    sql = f"SELECT x{'[i]' * 12} FROM (SELECT *, {VALUE} AS x FROM t) AS q"
+    with pytest.raises(NotWhole):
+        render(sql)
+
+
+def test_a_long_union_is_written() -> None:
+    rest = " UNION ALL SELECT i, NULL FROM t" * 500
+    sql = f"SELECT x[i] FROM (SELECT i, {VALUE} AS x FROM t{rest}) AS q"
+    assert render(sql).count("UNION ALL") == 500
+
+
 def test_a_function_of_another_column_of_the_name_stays() -> None:
     sql = f"SELECT SHA2(b.v, 512) AS h FROM (SELECT {VALUE} AS v) AS a, (SELECT 'k' AS v) AS b"
     assert 'SHA256("b"."v")' in render(sql)
@@ -539,6 +617,9 @@ def one_if(condition: str, sql: str) -> str:
     return f"SELECT 1 WHERE ({sql.removeprefix('SELECT ')}) {condition}"
 
 
+STARRED = f"FROM (SELECT *, {AB_ALONE} AS x FROM range(1, 2) AS r(i)) AS q"
+
+
 # item: consumer, reference, mode, outcome, reference_read
 ITEMS: dict[str, tuple[str, str, str, str, bool | None]] = {
     "grouped": (GROUPED.format("b"), GROUPED.format("c"), "same_rows", "fail", True),
@@ -561,6 +642,15 @@ ITEMS: dict[str, tuple[str, str, str, str, bool | None]] = {
         "pass",
         True,
     ),
+    "star": (
+        f"SELECT CONCAT('ok=', x[1] = '5') {STARRED}",
+        f"SELECT CONCAT('ok=', x[1] = '5') {STARRED}".replace("$.b", "$.c"),
+        "same_rows",
+        "fail",
+        True,
+    ),
+    "star-index": (f"SELECT x[i] AS w {STARRED}", f"{AB}[0] AS w", "same_rows", "fail", True),
+    "star-native": (f"SELECT x[i] AS w {STARRED}", INDEXED_NATIVE, "same_rows", "pass", True),
     "index-filter": ("SELECT 1", KEPT_BY_INDEX, "same_count", "pass", True),
     "different": (AB, AC, "same_rows", "fail", True),
     "equal": (AB, AB, "same_rows", "pass", True),

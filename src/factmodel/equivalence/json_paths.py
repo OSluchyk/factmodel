@@ -405,11 +405,42 @@ def _type(node: exp.Expr) -> exp.DType:
     return found.this if isinstance(found, exp.DataType) else exp.DType.UNKNOWN
 
 
+# An index that only the engine can place writes its value two or three times, and so each index in
+# that value. This is how many parts the value may have.
+_MOST_PARTS = 10_000
+
+
+def _plus(index: exp.Expr, more: exp.Expr) -> exp.Expr:
+    simple = isinstance(index, exp.Column | exp.Literal | exp.Cast)
+    return exp.Add(this=index if simple else exp.paren(index), expression=more)
+
+
+def _placed_by_engine(node: exp.Bracket, index: exp.Expr, kind: exp.DType) -> None:
+    """Leaves it to DuckDB whether the index counts from one, by the type of the value."""
+    name = exp.Anonymous(this="TYPEOF", expressions=[node.this.copy()])
+    counts_from_one = exp.Anonymous(
+        this="REGEXP_MATCHES", expressions=[name, exp.Literal.string(r"(\]|^VARCHAR)$")]
+    )
+    node.set("offset", 1)
+    if kind in exp.DataType.NUMERIC_TYPES:
+        more = exp.case().when(counts_from_one, "1").else_("0")
+        node.set("expressions", [_plus(index, more)])
+        return
+    # the index can be a key, which takes no number
+    from_one = node.copy()
+    number = exp.TryCast(this=index.copy(), to=exp.DataType.build("BIGINT"))
+    from_one.set("expressions", [_plus(number, exp.Literal.number(1))])
+    place = exp.Placeholder()
+    node.replace(place)
+    place.replace(exp.paren(exp.case().when(counts_from_one, from_one).else_(node, copy=False)))
+
+
 def _count_from_zero(tree: exp.Expr, calls: list[exp.Expr], values: Values) -> None:
     """An index counts from zero in the neutral SQL. In DuckDB it does in a JSON value, and from
-    one in a list. sqlglot adds one only where it knows a whole number, so not for a column, and
-    also in a JSON value. Done here for what comes from a call, and for what stands inside one,
-    where the value is known to be a list or JSON. A slice is left as it is."""
+    one in a list or a text. sqlglot adds one only where it knows a whole number, so not for a
+    column, and also in a JSON value. Done here for what may come from a call, and for what stands
+    inside one. Where the query does not say what the value is, DuckDB is asked for its type.
+    A slice is left as it is."""
     inside = {id(node) for call in calls for node in call.find_all(exp.Bracket)}
     found = []
     for node in tree.find_all(exp.Bracket):
@@ -417,18 +448,21 @@ def _count_from_zero(tree: exp.Expr, calls: list[exp.Expr], values: Values) -> N
             continue
         if id(node) in inside or values.reads(node.this):
             found.append((node, values.kind(node.this)))
-    for node, kind in found:
+    for node, kind in reversed(found):  # the inner ones first
+        index = node.expressions[0]
+        type_ = _type(index)
+        if (kind is None or kind.name == LIST) and type_ in exp.DataType.TEXT_TYPES:
+            continue
         if kind is None:
+            if sum(1 for _ in node.walk()) > _MOST_PARTS:
+                raise NotWhole(WHAT)
+            _placed_by_engine(node, index, type_)
             continue
         if kind.name == LIST:
-            index = node.expressions[0]
-            if _type(index) in exp.DataType.TEXT_TYPES:
-                continue
             if isinstance(index, exp.Literal) and index.is_int:
                 index = exp.Literal.number(int(index.name) + 1)
             else:
-                index = index if isinstance(index, exp.Column) else exp.paren(index)
-                index = exp.Add(this=index, expression=exp.Literal.number(1))
+                index = _plus(index, exp.Literal.number(1))
             node.set("expressions", [index])
         node.set("offset", 1)  # sqlglot adds nothing then
 
@@ -450,10 +484,10 @@ def _counts(tree: exp.Expr, calls: list[exp.Expr]) -> Iterator[exp.Expr]:
             yield node
 
 
-def _around(tree: exp.Expr, calls: list[exp.Expr], readers: list[exp.Expr]) -> list[exp.Expr]:
+def _around(readers: list[exp.Expr]) -> list[exp.Expr]:
     """The whole expressions in which the value of a call stands, or a count of its rows."""
     whole: dict[int, exp.Expr] = {}
-    for reader in [*calls, *readers, *_counts(tree, calls)]:
+    for reader in readers:
         top = None
         for node in (reader, *above(reader)):
             if isinstance(node, exp.Condition) and not isinstance(node, exp.Query):
@@ -495,8 +529,12 @@ def _written_with_lists(tree: exp.Expr, dialect: sqlglot.Dialect) -> exp.Expr:
     readers: list[exp.Expr] = [
         node for node in tree.find_all(exp.Column) if id(node) not in inside and values.reads(node)
     ]
+    counts = list(_counts(tree, calls))
+    counted = {id(node) for node in counts}
+    by_name = Values(lambda node: id(node) in counted, lambda node: False)
+    counts += [node for node in tree.find_all(exp.Column) if counted and by_name.reads(node)]
     _count_from_zero(tree, calls, values)
-    for expression in _around(tree, calls, readers):
+    for expression in _around([*calls, *readers, *counts]):
         _grouped(expression, dialect)
     for node in _functions(calls + readers):
         _check(node, dialect, [node])

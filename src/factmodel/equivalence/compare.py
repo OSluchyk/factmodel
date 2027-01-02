@@ -311,12 +311,13 @@ BITWISE = (*BITWISE_ON_DUCKDB, exp.BitwiseXor)
 
 
 def _is_concat(node: exp.Expr | None) -> bool:
-    """A ``CONCAT``, which sqlglot writes as ``||``. A ``CONCAT_WS`` stays a call."""
+    """A ``CONCAT``. A ``CONCAT_WS`` is one too for sqlglot, and is not meant."""
     return isinstance(node, exp.Concat) and not isinstance(node, exp.ConcatWs)
 
 
 def _joins_a_bitwise(node: exp.Expr) -> bool:
-    """Whether the node is written as a bitwise operation or as a ``||`` with one as an operand."""
+    """Whether a bitwise operation is the node or an operand of its ``||`` and ``CONCAT``, with no
+    parentheses or other call between."""
     parts = [node]
     while parts:
         part = parts.pop()
@@ -329,32 +330,20 @@ def _joins_a_bitwise(node: exp.Expr) -> bool:
     return False
 
 
-def _parenthesise_bitwise_arguments(tree: exp.Expr) -> None:
-    """Keep a ``CONCAT`` with a bitwise operation in an argument as the tree has it.
+def _parenthesise_concats_of_bitwise(tree: exp.Expr) -> None:
+    """Keep a ``CONCAT`` that joins a bitwise operation, and each of its arguments, one operand.
 
     sqlglot writes ``CONCAT(a, b & c)`` as ``a || b & c``, and PostgreSQL gives these operators one
-    rank, read from the left. So what stands after a ``||`` gets parentheses if it is such an
-    operation or joins one. The whole call gets them beside an operator that binds tighter, as in
-    ``a * CONCAT(b, c & d)``, and then on DuckDB too. A call with one argument is written as that
-    argument, so alone it joins nothing."""
-    for join in list(tree.find_all(exp.Concat, exp.DPipe)):
-        if isinstance(join, exp.DPipe):
-            after = [join.expression]
-        elif _is_concat(join):
-            after = join.expressions[1:]
-        else:
+    rank, read from the left. The call gets its parentheses wherever it stands: what sqlglot
+    writes around it cannot be told from the tree, as ``SAFE_DIVIDE`` becomes a ``/``. An argument
+    that is another operation is left as it is, and so is a call with one argument."""
+    for call in list(tree.find_all(exp.Concat)):
+        if not _is_concat(call) or len(call.expressions) < 2 or not _joins_a_bitwise(call):
             continue
-        if (
-            after
-            and _is_concat(join)
-            and isinstance(join.parent, exp.Binary | exp.Neg | exp.BitwiseNot)
-            and not isinstance(join.parent, exp.DPipe)
-            and _joins_a_bitwise(join)
-        ):
-            _parenthesise(join)
-        for operand in after:
-            if _joins_a_bitwise(operand):
-                _parenthesise(operand)
+        for argument in list(call.expressions):
+            if isinstance(argument, (*BITWISE, exp.DPipe)) or _is_concat(argument):
+                _parenthesise(argument)
+        _parenthesise(call)
 
 
 def _parenthesise_joins_before_bitwise(tree: exp.Expr) -> None:
@@ -378,9 +367,9 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _parenthesise_matches(tree)
     elif dialect == "postgres":
         _replace_every_match(tree)
-        _parenthesise_bitwise_arguments(tree)
+        _parenthesise_concats_of_bitwise(tree)
     elif dialect == "duckdb":
-        _parenthesise_bitwise_arguments(tree)
+        _parenthesise_concats_of_bitwise(tree)
         _parenthesise_joins_before_bitwise(tree)
     return tree.sql(dialect=dialect, identify=True)
 

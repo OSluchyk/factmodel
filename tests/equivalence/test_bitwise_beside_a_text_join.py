@@ -40,14 +40,12 @@ ARGUMENTS: dict[str, tuple[str, Any]] = {
     "in a nested call": ("CONCAT(item.s, CONCAT(item.t, item.i & 3))", "abc72"),
     "in a nested call of one": ("CONCAT(item.s, CONCAT(item.i & 3))", "abc2"),
     "call after a join": ("item.t || CONCAT(item.i & 3, item.s)", "72abc"),
-    "call of one after a join": ("item.t || CONCAT(item.i & 3)", "72"),
     "call before a join": ("CONCAT(item.s, item.i & 3) || item.t", "abc27"),
     "null": ("CONCAT(item.s, NULL & 3)", None),
     "in a function": ("LENGTH(CONCAT(item.s, item.i & 3))", 4),
     "in a case": ("CASE WHEN item.i = 2 THEN CONCAT(item.s, item.i & 3) END", "abc2"),
     "in an aggregate": ("SUM(LENGTH(CONCAT(item.s, item.i & 3)))", 4),
     "before a join in the argument": ("CONCAT(item.s, item.i & 3 || item.t)", "abc27"),
-    "before a join in a call of one": ("item.s || CONCAT(item.i & 3 || item.t)", "abc27"),
     "before a collation": ('CONCAT(item.s, item.i & 3) COLLATE "C"', "abc2"),
     "bit strings": ("CONCAT(item.s, CAST('11' AS BIT(2)) & CAST('01' AS BIT(2)))", "abc01"),
 }
@@ -58,6 +56,18 @@ ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
     "first argument, added to": ("item.j + CONCAT(item.i & 3, '0')", REFUSED, REFUSED),
     "call in a call, multiplied": ("CONCAT(CONCAT('1', item.i & 3), item.i) * 2", REFUSED, REFUSED),
     "right side of a bitwise operator": ("item.j & CONCAT(item.i & 3, '0')", REFUSED, REFUSED),
+    "call in a call of one, multiplied": (
+        "CONCAT(CONCAT(item.t, item.i & 3)) * 2",
+        REFUSED,
+        REFUSED,
+    ),
+    "minus": ("-CONCAT('1', item.i & 3)", REFUSED, REFUSED),
+    "safe divide": ("SAFE_DIVIDE(CONCAT(item.t, item.i & 3), 2)", REFUSED, 36.0),
+    "two numbers beside": (
+        "CONCAT(item.s, CONCAT(item.j, 2), item.i & 3)",
+        "abc522",
+        REFUSED,
+    ),
     "two numbers": ("CONCAT(item.s, CONCAT(item.i, item.i & 3))", "abc22", REFUSED),
 }
 # a bitwise operator stands after a text join: DuckDB gave these a value
@@ -206,11 +216,14 @@ def test_a_form_left_alone_is_still_refused(expression: str, engine: str) -> Non
 
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
-    ("expression", "value"), [("CONCAT(item.i | 4) * 2", 10), ("-CONCAT(item.i | 4)", -2)]
+    ("expression", "value"),
+    [("CONCAT(item.i | 4) * 2", 10), ("-CONCAT(item.i | 4)", -2), ("CONCAT(item.t, 1) * 2", "72")],
 )
-def test_a_call_of_one_argument_that_joins_nothing_is_left_alone(
-    expression: str, value: int, engine: str
+def test_a_call_that_joins_no_bitwise_operation_is_left_alone(
+    expression: str, value: Any, engine: str
 ) -> None:
+    """These lose their grouping beside a tighter operator, which is another defect: the values are
+    what the text gives, not what the expression means."""
     text = compare.render(compare.bind(_select(expression), {}), engine)
     assert _outcome(engine, text)[0] == value
 

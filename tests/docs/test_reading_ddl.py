@@ -15,11 +15,12 @@ import yaml
 from typer.testing import CliRunner
 
 from factmodel.adapters.base import AdapterError, enforces_foreign_keys
-from factmodel.adapters.export import standard_constraints
+from factmodel.adapters.export import build, standard_constraints
 from factmodel.adapters.git import read_ddl
 from factmodel.cli import app
 from factmodel.model.types import Snapshot
 from factmodel.vocabulary import load
+from tests.adapters.helpers import source
 from tests.model.helpers import dump
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -505,9 +506,14 @@ LIMITS: dict[tuple[str, str], list[str]] = {
         ("`enforced` in a snapshot of the `sql` or the `export` adapter"),
         (
             "It is the engine's value: these adapters do not read from the catalog whether a key "
-            "was switched off."
+            "was switched off. Oracle is the exception for `export`: where the file "
+            "`TABLE_CONSTRAINTS` has a column `status` or `validated`, a key is `true` only when "
+            "its row says `ENABLED` and `VALIDATED`."
         ),
-    ): [f"{HERE}::test_the_standard_views_give_the_engine_s_value"],
+    ): [
+        f"{HERE}::test_the_standard_views_give_the_engine_s_value",
+        f"{HERE}::test_an_export_of_oracle_gives_the_state_of_a_key",
+    ],
     (
         ("Oracle: a routine that declares something between `IS` or `AS` and `BEGIN`"),
         (
@@ -1023,6 +1029,29 @@ def test_the_standard_views_give_the_engine_s_value() -> None:
     for engine, value in (("postgres", True), ("bigquery", False)):
         (held,) = standard_constraints("a", rows, enforces_foreign_keys(engine))
         assert held["enforced"] is value
+
+
+def test_an_export_of_oracle_gives_the_state_of_a_key() -> None:
+    table = {"table_schema": "S", "table_name": "A"}
+    key = {**table, "constraint_name": "PK"}
+    states: list[tuple[dict[str, str], bool]] = [
+        ({}, True),
+        ({"status": "ENABLED", "validated": "VALIDATED"}, True),
+        ({"status": "ENABLED", "validated": "NOT VALIDATED"}, False),
+        ({"status": "DISABLED", "validated": "VALIDATED"}, False),
+        ({"status": "ENABLED"}, False),
+        ({"validated": "VALIDATED"}, False),
+    ]
+    for state, value in states:
+        rows: dict[str, list[dict[str, Any]]] = {
+            "TABLES": [{**table, "table_type": "BASE TABLE"}],
+            "COLUMNS": [{**table, "column_name": "ID", "data_type": "NUMBER"}],
+            "TABLE_CONSTRAINTS": [{**key, "constraint_type": "PRIMARY KEY", **state}],
+            "KEY_COLUMN_USAGE": [{**key, "column_name": "ID", "ordinal_position": 1}],
+        }
+        snap = build(rows, source=source(engine="oracle", location="S"), taken_on="2027-01-02")
+        (held,) = snap.objects[0].constraints or []
+        assert held.enforced is value, state
 
 
 def test_a_table_of_only_unheld_columns_gives_a_draft_the_gate_refuses(tmp_path: Path) -> None:

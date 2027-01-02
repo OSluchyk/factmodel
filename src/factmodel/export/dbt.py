@@ -13,9 +13,15 @@ whose rows a join picks through a dbt model that makes the join, where MetricFlo
 every aggregate in it is an exported measure of the same entity with the same filters. A chain of
 divisions that ends in a cast to a decimal type is not exported, nor is a division rounded to a
 number of digits (``_no_text``). Evidence status, hazards and the layer status travel in
-``config.meta``. The name of a field stands in the ``expr`` of a dimension and an entity as it
-is, and in the quotes of the dialect of its source where it is no plain name; a plain
-name that a join quotes keeps those quotes (``_column``).
+``config.meta``.
+
+The name of a field stands in the ``expr`` of a dimension and an entity as it is where it is plain,
+and else in the quotes of the dialect of its source: ``unit-code`` is ``"unit-code"``. A name is
+plain when it does not start with a digit ``0`` to ``9`` or ``$``, and its ASCII characters are
+letters, digits, ``_`` and ``$`` only. So a plain name has no quotes also where the engine needs
+them: where it reserves the word (``order``), or does not take ``$`` or a character outside ASCII
+in a name without quotes. Quote such a column in the file by hand. A plain name that a join quotes
+keeps those quotes (``_column``).
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -117,19 +123,23 @@ def _name(text: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", text.lower())
 
 
-class _Quoted(str):
-    """The name of a field with the quotes of SQL around it, as a join that is an expression gives
-    it. The type tells it from a field whose own name holds quotes; it compares as its text."""
+class _Sql(str):
+    """A side of a join that is an expression, as SQL writes it: the name of a field, which may
+    have quotes around it, or more than a name, as in ``info['genre']``. ``name`` is the field, and
+    None for more than a name. It compares as its text."""
+
+    name: str | None
 
 
 def _column(model: Model, entity_id: str, field: str) -> str:
     """The text that reads a field, each segment of a nested path by itself: a plain name as it is,
     another in the quotes of the dialect of the source, since ``unit-code`` reads as unit minus
-    code. Only such a name asks for the dialect, so an unknown one stops no other export. A plain
-    name that a join quotes keeps those quotes."""
-    if isinstance(field, _Quoted):
-        name = field[1:-1].replace('""', '"')
-        return str(field) if PLAIN.fullmatch(name) else _column(model, entity_id, name)
+    code. Only such a name asks for the dialect, so an unknown one stops no other export. SQL that
+    is more than a name stays as it is, and so do the quotes of a join around a plain name."""
+    if isinstance(field, _Sql):
+        if field.name is None or PLAIN.fullmatch(field.name):
+            return str(field)
+        field = field.name
     return ".".join(
         name
         if PLAIN.fullmatch(name)
@@ -442,41 +452,55 @@ class _Picked:
     needs: tuple[tuple[str, str], ...]
 
 
-def _with_quotes(columns: tuple[Column, ...] | None) -> tuple[Column, ...] | None:
-    """The fields of an expression, each name that it quotes marked as such."""
-    if columns is None:
+def _as_sql(columns: tuple[Column, ...] | None, condition: exp.Expr) -> tuple[Column, ...] | None:
+    """The two fields of an equality that stands in the join as SQL, each with the name it has."""
+    if columns is None or len(columns) != 2 or not isinstance(condition, exp.EQ):
         return None
-    return tuple((e, _Quoted(f) if f.startswith('"') else f) for e, f in columns)
+    found = []
+    for (entity, text), side in zip(columns, (condition.this, condition.expression), strict=True):
+        field = _Sql(text)
+        field.name = side.name if isinstance(side, exp.Column) else None
+        found.append((entity, field))
+    return tuple(found)
 
 
-def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, ...] | None:
+def _equality(
+    whole: Model, model: Model, ref: str, read: dict[str, _Table]
+) -> tuple[Column, ...] | None:
     """The two fields a join compares where it is one equality, else None. A condition beside it
     that the dbt model of an end applies says nothing more, so it is left out. A join that a dbt
-    model makes is the equality of the key in that model."""
+    model makes is the equality of the key in that model. Only the join of ``whole``, as its file
+    has it, says whether its sides are names or SQL: under the name of a role an expression can
+    look like the equality form."""
     _, rel = model.relationships[ref]
     if not isinstance(rel.join, str):
         return None
     if (table := read.get(rel.targets[0])) is not None and table.picked is not None:
         return table.picked.of, (rel.targets[0], table.picked.key)
     parsed = joins.parse(rel.join)
-    if parsed.expression:
-        held = {condition for table in read.values() for condition in table.conditions}
-        parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
-        if rest := [part for part in parts if part.sql(comments=False) not in held]:
-            if joins.comment_at_end(rel.join):
-                # their text could look like the equality form
-                return _with_quotes(joins.two_fields(rest))
-            parsed = joins.parse(exp.and_(*rest).sql())
-            if not parsed.expression and len(parsed.columns) == 2:
-                return _with_quotes(parsed.columns)
-    return parsed.columns if not parsed.expression and len(parsed.columns) == 2 else None
+    if not parsed.expression:
+        written = whole.relationships[model.origin(ref)][1].join
+        if isinstance(written, str) and joins.parse(written).expression:
+            return _as_sql(parsed.columns, sqlglot.parse_one(rel.join))
+        return parsed.columns if len(parsed.columns) == 2 else None
+    held = {condition for table in read.values() for condition in table.conditions}
+    parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
+    rest = [part for part in parts if part.sql(comments=False) not in held]
+    if len(rest) != 1:
+        return None
+    if joins.comment_at_end(rel.join):  # the text could look like the equality form
+        return _as_sql(joins.two_fields(rest), rest[0])
+    parsed = joins.parse(rest[0].sql())
+    return None if parsed.expression else _as_sql(parsed.columns, rest[0])
 
 
-def _joins(model: Model, layer: Layer, read: dict[str, _Table], out: Export) -> list[_Join]:
+def _joins(
+    whole: Model, model: Model, layer: Layer, read: dict[str, _Table], out: Export
+) -> list[_Join]:
     found = []
     for ref in layer.join_names:
         entity, rel = model.relationships[ref]
-        columns = _equality(model, ref, read)
+        columns = _equality(whole, model, ref, read)
         if columns is None:
             out.warnings.append(f"join {ref}: not a single-field equality; not exported")
             continue
@@ -721,7 +745,7 @@ class _Ends:
         self.out = out
         self.entities = {e.entity: model.entities[e.entity] for e in layer.entities}
         self.found: dict[str, list[dict[str, str]]] = {e: [] for e in self.entities}
-        links = _joins(model, layer, tables, out)
+        links = _joins(whole, model, layer, tables, out)
         self.rules = _rules(whole, model, layer)
         self.known, self.doubted = _repeating(whole, model, layer, tables, links, self.rules)
         measures = layer.measures or []
@@ -756,7 +780,7 @@ class _Ends:
         held = next((e for e in found if e["name"] == name), None)
         if held is None:
             found.append({"name": name, "type": kind, "expr": column[1]})
-        elif held["expr"] == column[1] and isinstance(column[1], _Quoted):
+        elif held["expr"] == column[1] and isinstance(column[1], _Sql):
             held["expr"] = column[1]  # one entity for both texts, and it reads the field of the SQL
         return held is None or held["expr"] == column[1]
 
@@ -1053,7 +1077,7 @@ def _pick(
             passed.add(name)
             name = min(waits[name] & picked.keys())
         by = picked.pop(name)
-        if len(by) == 1 and _equality(model, by[0], read) is not None:
+        if len(by) == 1 and _equality(whole, model, by[0], read) is not None:
             continue
         try:
             if not free and len(by) == 1:
@@ -1201,7 +1225,7 @@ def _write_columns(
             text = element["expr"]
             element["expr"] = (
                 keys[text]
-                if text in keys and not isinstance(text, _Quoted)
+                if text in keys and not isinstance(text, _Sql)
                 else _column(model, entity.id, text)
             )
 

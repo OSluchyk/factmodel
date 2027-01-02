@@ -347,6 +347,55 @@ def test_the_quotes_of_a_join_are_no_part_of_the_name(tmp_path: Path) -> None:
     assert '"person_id"' in {e["expr"] for e in sm["entities"]}
 
 
+@pytest.mark.parametrize("decoy", [False, True])
+@pytest.mark.parametrize("role", [None, "music_genre"])
+@pytest.mark.parametrize(
+    ("join", "table"),
+    [
+        ('track."GenreId"=genre.GenreId', "7 AS GenreId"),
+        ('track."GenreId" = genre.GenreId ;', "7 AS GenreId"),
+        ("track.GenreId=genre.GenreId", "7 AS GenreId"),
+        ('track."genre-id"=genre.GenreId', '7 AS "genre-id"'),
+        ("track.info['genre']=genre.GenreId", "struct_pack(genre := 7) AS info"),
+        ("track.info['genre'] = genre.GenreId ;", "struct_pack(genre := 7) AS info"),
+    ],
+)
+def test_the_end_of_a_join_reads_what_the_join_reads(
+    join: str, table: str, role: str | None, decoy: bool, tmp_path: Path
+) -> None:
+    """Under the name of a role the text of an expression can look like the equality form. A table
+    may have a column that is named as the whole text, which must not be read."""
+
+    def track(data: dict[str, Any]) -> None:
+        data["fields"].append(_field("genre-id"))
+        data["fields"].append({**_field("info"), "type": "STRUCT(genre INTEGER)"})
+        _link(data, "to-genre")["join"] = join
+
+    def layer(data: dict[str, Any]) -> None:
+        data["status"] = "draft"
+        if role is None:
+            return
+        (genre,) = [e for e in data["entities"] if e["entity"] == "genre"]
+        genre["role"] = role
+        data["joins"].remove("track.to-genre")
+        data["joins"].append({"join": "track.to-genre", "to": role})
+        for concept in data["concepts"]:
+            if concept.get("field") == "genre.Name":
+                concept["field"] = f"{role}.Name"
+
+    _copy(tmp_path, "chinook", track=track, layer=layer)
+    result = _export(_engine(tmp_path / "chinook", "duckdb"))
+    (text,) = [t for n, (_, t) in _ends(result, "chinook")["track"].items() if n != "track"]
+    written = join.partition("=")[0].strip().removeprefix("track.")
+    if decoy:
+        table += ", " + ", ".join(
+            f"99 AS {exp.to_identifier(name, quoted=True).sql()}"
+            for name in {written, f'"{written}"'} - {"GenreId"}
+            if exp.to_identifier(name, quoted=True).sql() not in table
+        )
+    assert duckdb.sql(f"SELECT {text} FROM (SELECT {table})").fetchall() == [(7,)]
+
+
 @pytest.mark.parametrize("first", [0, 1])
 def test_two_joins_that_share_a_text_read_the_field_of_the_sql(first: int, tmp_path: Path) -> None:
     """One names a field whose own name holds quotes. They make one entity, in either order."""

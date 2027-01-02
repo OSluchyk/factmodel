@@ -129,9 +129,9 @@ REFUSED: dict[str, tuple[Edit, str, str]] = {  # the edit, the part and the fiel
         "Nope",
     ),
     "filter-line-end": (
-        _filter("invoice_line.Quantity = invoice_line.UnitPrice\n"),
+        _filter("invoice_line.Quantity = invoice_line.Nope\n"),
         "concept odd",
-        r"UnitPrice\n",
+        "Nope",
     ),
     "concept-unused": (
         _concept(predicate="invoice_line.Nope = invoice_line.UnitPrice"),
@@ -147,6 +147,16 @@ REFUSED: dict[str, tuple[Edit, str, str]] = {  # the edit, the part and the fiel
         "Nope",
     ),
     "measure": (_tracks(expression="invoice_line.Nope"), "measure tracks_bought", "Nope"),
+    "measure-equality": (
+        _tracks(expression="invoice_line.Quantity = invoice_line.Nope"),
+        "measure tracks_bought",
+        "Nope",
+    ),
+    "measure-line-end": (
+        _tracks(expression="invoice_line.Quantity = invoice_line.Nope\n"),
+        "measure tracks_bought",
+        "Nope",
+    ),
     "measure-product": (
         _tracks(expression="invoice_line.UnitPrice * invoice_line.Nope"),
         "measure tracks_bought",
@@ -250,8 +260,35 @@ def test_the_layer_is_refused_and_nothing_is_written(
     (line,) = done.stderr.splitlines()
     assert LAYER in line
     assert part in line
-    assert field in line
+    assert f"'{field}'" in line
     assert not (tmp_path / "out").exists()
+
+
+@both
+@pytest.mark.parametrize("part", [_filter, lambda text: _tracks(expression=text)])
+def test_a_line_end_after_an_equality_is_no_part_of_the_field(
+    part: Callable[[str], Edit], target: str, tmp_path: Path
+) -> None:
+    """A block is refused with the line of the text on one line, and only for the same field."""
+    said = set()
+    for i, end in enumerate(("", "\n")):
+        right = part(f"invoice_line.Quantity = invoice_line.UnitPrice{end}")
+        assert {"EXPORT_NOTES.md"} < set(_export(tmp_path / f"right{i}", target, right))
+        root = _root(
+            tmp_path / f"wrong{i}", part(f"invoice_line.Quantity = invoice_line.Nope{end}")
+        )
+        out = tmp_path / f"wrong{i}" / "out"
+        done = _run(root, target, out)
+        assert not out.exists()
+        out.mkdir()
+        (out / "sentinel").write_bytes(b"kept\r\n")
+        again = _run(root, target, out)
+        assert _written(out) == {"sentinel": b"kept\r\n"}
+        said |= {(r.exit_code, r.stdout, r.stderr) for r in (done, again)}
+    ((code, stdout, stderr),) = said
+    assert (code, stdout, len(stderr.splitlines())) == (1, "", 1)
+    assert "invoice_line" in stderr
+    assert "'Nope'" in stderr
 
 
 @both

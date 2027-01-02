@@ -134,7 +134,7 @@ def test_a_probe_reads_the_same_function(where: str, want: dict[str, Any]) -> No
 @pytest.fixture
 def indexed(tmp_path: Path) -> Path:
     """A database file whose partial index names REGEXP: a connection with a
-    function of this name reads it only when the function is deterministic, whatever the query is."""
+    function of this name reads it only when the function is deterministic, whatever the query."""
     path = tmp_path / "indexed.db"
     con = sqlite3.connect(path)
     con.create_function("regexp", 2, lambda p, v: re.search(p, v) is not None, deterministic=True)

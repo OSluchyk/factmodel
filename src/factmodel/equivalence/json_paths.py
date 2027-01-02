@@ -2,9 +2,9 @@
 
 sqlglot writes such a call as an arrow with the first path alone. DuckDB gives one ``JSON[]`` cell
 for ``json_extract(document, [path, ...])``. What stands in the document and the paths is handed to
-DuckDB, which decides what it accepts: the only thing asked here is whether the text still holds
-each part of the call. Where sqlglot leaves one out, or says that it cannot carry one over, the call
-is refused."""
+DuckDB, which decides what it accepts: what is asked here is whether the text still holds each part
+of the call. Where sqlglot leaves one out, or says that it cannot carry one over, the call is refused.
+So is one with a parsed path that DuckDB has no form for, such as a slice."""
 
 import re
 from collections.abc import Iterator
@@ -19,7 +19,7 @@ WHAT = "JSON_EXTRACT with several paths cannot be written for DuckDB in full"
 
 class NotWhole(ValueError):
     """A call that sqlglot cannot write with all its parts. The text names functions and kinds of
-    SQL only, never a value of the query."""
+    SQL and of paths only, never a value of the query."""
 
 
 # One step of a path: a key in quotes or not, a number or a star. A key without quotes goes on up to
@@ -90,7 +90,8 @@ def _path(path: exp.JSONPath) -> str:
     """The text of a path for DuckDB, from the text in the query: every key in quotes, so none runs
     into the part after it. DuckDB reads a path without a root as a key in quotes, so a backslash
     escapes there. A slice, a union, a filter and a script are refused here: DuckDB has none of
-    them, and reads some of their texts as a key."""
+    them, and reads some of their texts as a key. A key that is a star alone stays a wildcard for
+    DuckDB, also in quotes."""
     for kind, name in _KINDS.items():
         if path.find(kind):
             raise NotWhole(f"{WHAT}: a path with {name}")
@@ -323,8 +324,8 @@ def _not_named(
 
 
 def _said_of(node: exp.Expr, known: set[str], dialect: sqlglot.Dialect) -> exp.Expr:
-    """The function of which sqlglot says that it cannot carry it over. It can stand in a clause
-    such as ``RESPECT NULLS``, which is no function, below the one looked at."""
+    """The function of which sqlglot says that it cannot carry it over, when it is found: it can stand
+    in ``RESPECT NULLS``, which is no function, below the one looked at. Else the one looked at."""
     for part in reversed(list(node.walk())):
         if _write(part, dialect)[1] - known:
             inner = part.this if isinstance(part, exp.RespectNulls | exp.IgnoreNulls) else part

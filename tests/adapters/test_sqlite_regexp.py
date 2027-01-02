@@ -1,7 +1,8 @@
 """``REGEXP`` on the SQLite connections of the ``sql`` adapter, by the kinds of its arguments.
 
-SQLite has no such function of its own. The one SQLAlchemy registers fails on a number and on a
-NULL pattern, where the ``sqlite3`` shell has a value; ``engine_of`` puts another in its place.
+SQLite has no such function of its own. The one SQLAlchemy registers fails on a number or a NULL
+pattern beside a text, where the ``sqlite3`` shell has a value; ``engine_of`` puts another in its
+place.
 """
 
 import re
@@ -64,6 +65,11 @@ AS_BEFORE: dict[str, tuple[str, Any]] = {
     "a number too large for a whole number": ("REGEXP_LIKE(9223372036854775808, '9')", FAILED),
     "a real and a number": ("REGEXP_LIKE(f, i)", FAILED),
     "a blob and a number": ("REGEXP_LIKE(b, i)", FAILED),
+    "a number and a real": ("REGEXP_LIKE(i, f)", FAILED),
+    "a number and a blob": ("REGEXP_LIKE(i, b)", FAILED),
+    "two reals": ("REGEXP_LIKE(f, f)", FAILED),
+    "a real and a blob": ("REGEXP_LIKE(f, b)", FAILED),
+    "a blob and a real": ("REGEXP_LIKE(b, f)", FAILED),
 }
 
 
@@ -127,8 +133,8 @@ def test_a_probe_reads_the_same_function(where: str, want: dict[str, Any]) -> No
 
 @pytest.fixture
 def indexed(tmp_path: Path) -> Path:
-    """A database file whose partial index names REGEXP: SQLite reads it only through a
-    connection whose function is deterministic, whatever the query is."""
+    """A database file whose partial index names REGEXP: a connection with a
+    function of this name reads it only when the function is deterministic, whatever the query is."""
     path = tmp_path / "indexed.db"
     con = sqlite3.connect(path)
     con.create_function("regexp", 2, lambda p, v: re.search(p, v) is not None, deterministic=True)

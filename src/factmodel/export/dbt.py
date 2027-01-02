@@ -493,7 +493,7 @@ def _equality(
         written = whole.relationships[model.origin(ref)][1].join
         if isinstance(written, str) and joins.parse(written).expression:
             # a role changes the names of the entities only, and one such as ``in`` is no SQL
-            sql = sqlglot.parse_one(joins.without_ending(written))
+            sql = next(iter(conjuncts(sqlglot.parse_one(joins.without_ending(written)))))
     if parsed.expression or len(parsed.columns) != 2:
         return None
     return parsed.columns if sql is None else _as_sql(parsed.columns, sql)

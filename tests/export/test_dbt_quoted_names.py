@@ -429,6 +429,41 @@ def test_a_role_can_have_the_name_of_an_sql_word(
     assert not caplog.records
 
 
+@pytest.mark.parametrize("join", ["{}", "({})", "(({})) ;", "({}) ; -- as loaded"])
+@pytest.mark.parametrize(
+    ("field", "text"),
+    [('"up-id"', "`up-id`"), ('"GenreId"', '"GenreId"'), ('"ctx.uid"', "ctx.uid")],
+)
+def test_a_join_of_an_entity_with_itself_reads_the_field(
+    field: str, text: str, join: str, tmp_path: Path
+) -> None:
+    """Between two roles. The text under their names has no parentheses around it any more."""
+
+    def genre(data: dict[str, Any]) -> None:
+        _with("up-id", uid="ctx.uid")(data)
+        relationship = {
+            "key": "to-parent",
+            "meaning": "The genre it is a part of.",
+            "mechanism": "inferred_join",
+            "evidence": [data["records"][0]["id"]],
+            "to": "genre",
+            "cardinality": "many_to_one",
+            "join": join.format(f"genre.{field}=genre.GenreId"),
+        }
+        data["relationships"] = [relationship]
+
+    def layer(data: dict[str, Any]) -> None:
+        _reads()(data)
+        _in_role(data, "child")
+        (child,) = [e for e in data["entities"] if e["entity"] == "genre"]
+        data["entities"].append({**child, "role": "parent"})
+        data["joins"].append({"join": "genre.to-parent", "from": "child", "to": "parent"})
+
+    _copy(tmp_path, "chinook", genre=genre, layer=layer)
+    result = _export(_engine(tmp_path / "chinook", "bigquery"))
+    assert _ends(result, "chinook")["child"]["parent"] == ("foreign", text)
+
+
 @pytest.mark.parametrize("role", [None, "person_at_visit"])
 def test_a_join_in_parentheses_keeps_its_note_and_its_model(
     role: str | None, tmp_path: Path

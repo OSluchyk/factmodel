@@ -138,6 +138,27 @@ ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
         "abc2true",
         "abc2true",
     ),
+    "beside a match": (
+        "CONCAT(item.s, item.i & 3, REGEXP_LIKE(item.s, 'a'))",
+        "abc2true",
+        "abc2true",
+    ),
+    "beside another function that compares": (
+        "CONCAT(item.s, item.i & 3, ARRAY_OVERLAPS(ARRAY(1), ARRAY(1)))",
+        "abc2true",
+        "abc2true",
+    ),
+    "compared in a call of one": ("CONCAT(CONCAT(item.s, item.i & 3) = 'abc2')", True, True),
+    "collation in a function, multiplied": (
+        'CONCAT(item.t, item.j) * LENGTH(CONCAT(item.t, item.i & 3) COLLATE "C")',
+        REFUSED,
+        REFUSED,
+    ),
+    "subquery, multiplied": (
+        "CONCAT(item.t, item.j) * (SELECT LENGTH(CONCAT(item.t, item.i & 3)))",
+        REFUSED,
+        REFUSED,
+    ),
     "complement twice": ("CONCAT(item.s, item.i & 3, ~ ~item.i)", "abc22", "abc22"),
     "two numbers beside a function": (
         "CONCAT(item.s, CONCAT(item.j, item.k), LOWER(CONCAT(item.t, item.i & 3)))",
@@ -300,6 +321,12 @@ LEFT_ALONE = [
     'CONCAT(item.s, item.j = 5, CONCAT(item.t, item.i & 3) COLLATE "C")',
     "CONCAT(item.s, CONCAT(item.t, item.i & 3) COLLATE \"C\" = 'x')",
     "CONCAT(item.s, (CONCAT(item.t, item.i & 3)) = 'x')",
+    "CONCAT(item.s, item.j = 5, LOWER(CONCAT(item.t, item.i & 3)))",
+    "CONCAT(item.s, LOWER(CONCAT(item.t, item.i & 3)) = 'x')",
+    'CONCAT(item.s, item.j = 5, LOWER(CONCAT(item.t, item.i & 3) COLLATE "C"))',
+    "CONCAT(item.s, item.j = 5, (SELECT CONCAT(item.t, item.i & 3)))",
+    "CONCAT(item.t, item.j) * ARRAY_POSITION(ARRAY('27'), CONCAT(item.i & 3, item.t))",
+    "'2a' = CONCAT(item.i & 3, '-', CONCAT(item.j, item.k))",
     "CONCAT_WS('-', item.s, item.i & 3)",
 ]
 
@@ -309,20 +336,6 @@ LEFT_ALONE = [
 def test_another_form_keeps_its_text(expression: str, engine: str) -> None:
     tree = compare.bind(_select(expression), {})
     assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
-
-
-@pytest.mark.parametrize(
-    "expression",
-    [
-        "CONCAT(item.s, item.j = 5, LOWER(CONCAT(item.t, item.i & 3)))",
-        "CONCAT(item.s, LOWER(CONCAT(item.t, item.i & 3)) = 'x')",
-    ],
-)
-def test_a_function_beside_a_comparison_stays_refused_on_postgres(expression: str) -> None:
-    """PostgreSQL would compare the joined text, and the tree joins the comparison."""
-    tree = compare.bind(_select(expression), {})
-    text = compare.render(tree, "postgres")
-    assert text == tree.sql(dialect="postgres", identify=True)
 
 
 @pytest.mark.parametrize(

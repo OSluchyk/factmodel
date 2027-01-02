@@ -224,6 +224,37 @@ def test_the_gate_stops_an_accepted_run_until_the_reference_is_corrected(
     assert "D-075" not in _cli("migrate", "--root", str(root))
 
 
+def test_a_field_an_exists_gives_out_is_no_rule_for_the_gate(
+    tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Judged as with 1 in place of the list (D-088), in the run, the gate and the commands."""
+    query = (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT person.valid_to FROM person "
+        "WHERE person.person_id = visit.person_id AND person.state IN ('MA', 'CA'){})"
+    )
+    right = _asks(f"person.{RULE}")
+    root = _by_rule(tmp_path, right | {"asked": query.format("")})
+    assert "2 pass, 0 fail, 1 error of 3" in _equivalence(root, code=1)
+    assert f"| asked | without the rule | {WITHOUT} |" in _report(root)
+    assert f"    without the rule: asked: {WITHOUT}" in _cli("status", "--root", str(root))
+    _accept_without_the_check(root, monkeypatch)
+    issues = [i for s in run_gate(root).stages for i in s.issues]
+    assert [(i.code, i.message) for i in issues] == [
+        (
+            "missing_current_rule",
+            "the accepted run counts 'asked' as passed, and its reference misses the rule that "
+            f"picks its rows: {WITHOUT}",
+        )
+    ]
+    assert "rule of the entity" in issues[0].hint and issues[0].hint.endswith("(D-075)")
+    assert "correct the corpus (D-075): layer visits" in _cli("migrate", "--root", str(root))
+    _write_asks(root, right | {"asked": query.format(f" AND person.{RULE}")})
+    _accept(root)
+    assert "gate: pass" in _cli("check", "--root", str(root))
+    assert "D-075" not in _cli("migrate", "--root", str(root))
+    assert _not_checked(root) == []
+
+
 @pytest.mark.parametrize(
     ("table", "other"), [("main.dim_person", "raw.dim_person"), ("main.clinic", "raw.clinic")]
 )

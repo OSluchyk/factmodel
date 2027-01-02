@@ -510,6 +510,34 @@ def test_fact_snapshot_writes_the_keys_or_stops_with_one_line(tmp_path: Path) ->
     assert not (root / "sources" / "snapshots" / "shop@2026-01-02.yaml").exists()
 
 
+@pytest.mark.parametrize("adapter", ["export", "sql", None])
+def test_the_engine_decides_and_not_the_adapter(tmp_path: Path, adapter: str | None) -> None:
+    """``fact export-sql`` and ``fact snapshot --from-export`` serve any source, also one whose
+    metadata another adapter reads. The changelog entry says so."""
+    runner = CliRunner()
+    root = tmp_path / "model"
+    assert runner.invoke(app, ["init", str(root), "--profile", "retail"]).exit_code == 0
+    doc = {
+        "kind": "source",
+        "id": "shop",
+        "title": "Shop",
+        "source_kind": "warehouse",
+        "access_mode": "export_file",
+        "engine": "snowflake",
+        "location": "S",
+        **({"adapter": adapter} if adapter else {}),
+    }
+    (root / "sources" / "shop.yaml").write_text(dump(doc), encoding="utf-8")
+    printed = runner.invoke(app, ["export-sql", "--root", str(root), "--source", "shop"])
+    assert printed.exit_code == 0
+    assert printed.output.rstrip("\n") == _text("S").rstrip("\n")
+    args = ["snapshot", "--root", str(root), "--source", "shop", "--date", "2026-01-01"]
+    result = runner.invoke(app, [*args, "--from-export", str(EXPORTS / "snowflake")])
+    assert result.exit_code == 0, result.output
+    written = (root / "sources" / "snapshots" / "shop@2026-01-01.yaml").read_text(encoding="utf-8")
+    assert _keys(Snapshot.model_validate(yaml.safe_load(written))) == ALL
+
+
 def test_the_fixture_has_the_files_the_text_names() -> None:
     files = {path.stem for path in (EXPORTS / "snowflake").glob("*.csv")}
     assert files == {*STANDARD_VIEWS, *SHOW} - {"KEY_COLUMN_USAGE"}

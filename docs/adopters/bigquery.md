@@ -26,7 +26,7 @@ fact source add --id sales-bq --title "Sales dataset" --kind warehouse \
    fact export-sql --source sales-bq > export.sql
    ```
 
-   The file holds one query per `INFORMATION_SCHEMA` view: the five standard views (`TABLES`, `COLUMNS`, `TABLE_CONSTRAINTS`, `KEY_COLUMN_USAGE`, `REFERENTIAL_CONSTRAINTS`) and the three BigQuery extras (`COLUMN_FIELD_PATHS`, `TABLE_OPTIONS`, `CONSTRAINT_COLUMN_USAGE`). They read metadata only, never a data row.
+   The file holds one query per `INFORMATION_SCHEMA` view: the four standard views (`TABLES`, `COLUMNS`, `TABLE_CONSTRAINTS`, `KEY_COLUMN_USAGE`) and the three BigQuery extras (`COLUMN_FIELD_PATHS`, `TABLE_OPTIONS`, `CONSTRAINT_COLUMN_USAGE`). They read metadata only, never a data row.
 
 2. Run each query with `bq` and save the result under the view's name, in one folder:
 

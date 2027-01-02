@@ -1,4 +1,4 @@
-"""The text with which the dbt export reads a field whose name is no plain name (#210).
+"""The text with which the dbt export reads a field whose name is no plain name.
 
 ``unit-code`` without quotes is unit minus code: an error, or the number of two other columns.
 """
@@ -12,7 +12,7 @@ import duckdb
 import pytest
 import yaml
 
-from factmodel.export import Export, dbt
+from factmodel.export import Export, ExportError, dbt
 from factmodel.model.loader import Model, load_model
 from tests.export.test_dbt_joins import _copy, _ends, _field, _link
 from tests.export.test_export import LAYERS, dbt_parse
@@ -239,6 +239,18 @@ def test_the_quotes_are_those_of_the_source(engine: str | None, text: str, tmp_p
     if engine is not None:
         model = _engine(tmp_path / "chinook", engine)
     assert _dimensions(_export(model), "invoice")["unit_code"] == text
+
+
+def test_only_a_name_with_quotes_needs_a_known_dialect(tmp_path: Path) -> None:
+    fields = ["unit_code", "unit-code"]
+    for field in fields:
+        layer = _reads(f"invoice.{field}")
+        _copy(tmp_path / field, "chinook", invoice=_with(field), layer=layer)
+    unknown = "sqlite\ndialect: nosuch"
+    plain, other = (_engine(tmp_path / field / "chinook", unknown) for field in fields)
+    assert _dimensions(_export(plain), "invoice")["unit_code"] == "unit_code"
+    with pytest.raises(ExportError, match="dialect 'nosuch'"):
+        _export(other)
 
 
 @pytest.mark.parametrize(

@@ -452,8 +452,8 @@ def test_two_columns_never_share_the_name_of_a_join(tmp_path: Path) -> None:
             if kind == "unique":
                 joined.setdefault(name, set()).add((table, column))
     assert sorted(joined.values(), key=str) == [
+        {("genre", '"unit-code"')},
         {("genre", "sub_code")},
-        {("genre", "unit-code")},
         {("genre", "unit_code")},
         {("genre_sub", "code")},
     ]
@@ -461,7 +461,7 @@ def test_two_columns_never_share_the_name_of_a_join(tmp_path: Path) -> None:
     pairs = {(t, c, *joined[n]) for t in ends for n, (k, c) in ends[t].items() if n in joined}
     assert {p for p in pairs if p[0] in ("track", "invoice_line")} == {
         ("track", "GenreId", ("genre", "sub_code")),
-        ("track", "MediaTypeId", ("genre", "unit-code")),
+        ("track", "MediaTypeId", ("genre", '"unit-code"')),
         ("track", "AlbumId", ("genre", "unit_code")),
         ("invoice_line", "Quantity", ("genre_sub", "code")),
     }

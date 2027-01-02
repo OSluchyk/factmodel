@@ -2,18 +2,32 @@
 
 The owner runs the SQL that ``fact export-sql`` prints and saves each result in one folder,
 one file per view (``TABLES.csv``, ``COLUMNS.json``, ...; CSV with a header row, or JSON as an
-array of objects; column names as the standard names them, in any case). The default folder
-is ``sources/exports/<source-id>/``; ``fact snapshot --from-export`` names another.
+array of objects; column names as the standard names them, in any case). A file is UTF-8, with
+or without a byte order mark. The default folder is ``sources/exports/<source-id>/``;
+``fact snapshot --from-export`` names another.
 
 Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABLE_CONSTRAINTS``,
 ``KEY_COLUMN_USAGE``, ``REFERENTIAL_CONSTRAINTS``. A flavour (``flavours/<engine>.py``) reads
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
-is the engine's value: the views do not say whether it was switched off (D-028).
+is the engine's value: the views do not say whether it was switched off (D-028). Oracle is the
+exception: its ``TABLE_CONSTRAINTS`` file says whether a key is enabled and validated, and a key
+that is not both is ``enforced: false`` (D-091).
+
+Oracle has no ``INFORMATION_SCHEMA``. The queries of ``oracle`` read its data dictionary, and their
+results have the names and the columns of the five standard views, without a catalog.
+
+Two engines get fewer queries, as they do not have every view, and a comment above the queries
+says which view is missing and what the snapshot lacks: ``snowflake`` has no
+``KEY_COLUMN_USAGE``, and ``trino`` has ``TABLES`` and ``COLUMNS`` only. ``mssql`` gets all five;
+its ``KEY_COLUMN_USAGE`` has no ``position_in_unique_constraint``, so that query does not ask
+for it, and its ``REFERENTIAL_CONSTRAINTS`` query names no target for a foreign key to a unique
+index, which is then not held: the views do not hold the columns of an index. ``bigquery`` has a
+set of queries of its own.
 
 The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
-printed queries of every flavour but BigQuery select it. A snapshot names an object without its
-catalog, so the read keeps one. The catalogs of an export are those that ``TABLES`` and
-``COLUMNS`` name in the schema that is read; the key views are not asked, as an engine may
+printed queries of every flavour but BigQuery and Oracle select it. A snapshot names an object
+without its catalog, so the read keeps one. The catalogs of an export are those that ``TABLES``
+and ``COLUMNS`` name in the schema that is read; the key views are not asked, as an engine may
 write another name there. A location such as ``db.s`` names the catalog ``db``: rows of the
 other catalogs are left out, and an export that holds other catalogs only stops the read. When
 the location names no catalog, two catalogs stop the read. Files without the column are read as
@@ -37,9 +51,15 @@ DuckDB lists temporary objects under a catalog of their own, ``temp``: beside a 
 schema they are a second catalog, and a location that names that of the table leaves them out.
 
 A foreign key the views list that a table does not hold is listed under
-``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
-found, and both keys of a name used twice in one schema with two targets (the views do not say
-which target belongs to which table, so neither is held).
+``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose own columns or target
+columns are not found, and both keys of a name used twice in one schema with two targets (the
+views do not say which target belongs to which table, so neither is held).
+
+A primary or unique key the views list that a table does not hold is listed under
+``extensions.declared_keys_not_read`` in the same form: ``TABLE_CONSTRAINTS`` names it, and
+``KEY_COLUMN_USAGE`` is not in the export or has no row that matches it by schema, table and
+name, so its columns are not known. A key of a view is in neither list;
+a key of a materialized view is, as of a table.
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
 out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as
@@ -48,7 +68,9 @@ snapshot does not hold are found first, so a key lost with such a column is list
 """
 
 import csv
+import io
 import json
+from codecs import BOM_UTF8
 from collections.abc import Mapping
 from importlib import import_module
 from pathlib import Path
@@ -78,6 +100,8 @@ REQUIRED_VIEWS = ("TABLES", "COLUMNS")
 CATALOG_COLUMNS = ("table_catalog", "constraint_catalog")
 # extensions: the foreign keys the views list that the snapshot does not hold
 KEYS_NOT_READ = "keys_not_read"
+# extensions: the primary and unique keys the views list that the snapshot does not hold
+DECLARED_KEYS_NOT_READ = "declared_keys_not_read"
 OBJECT_TYPES = {
     "BASE TABLE": "table",
     "TABLE": "table",
@@ -111,25 +135,16 @@ def flavour(engine: str | None) -> ModuleType:
     return import_module("factmodel.adapters.export.flavours.generic")
 
 
-def _csv_rows(path: Path, reads_catalog: bool) -> list[dict[str, Any]]:
-    """The rows of a CSV file. A byte order mark, as in "CSV UTF-8" of Excel, hides the name of
-    the first column. It is taken off only where the read looks at the catalog and the file has
-    a catalog column: other files, such as those of the queries of an earlier version, read as
-    they did."""
-    with path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        first, *others = [name.lower() for name in reader.fieldnames or [""]]
-        # behind the mark, quotes around the first name are read as part of it
-        marked = {f"\ufeff{q}{name}{q}" for name in CATALOG_COLUMNS for q in ("", '"')}
-        has_catalog = first in marked or not set(CATALOG_COLUMNS).isdisjoint(others)
-        if not (reads_catalog and has_catalog):
-            return list(reader)
-    with path.open(newline="", encoding="utf-8-sig") as handle:
-        return list(csv.DictReader(handle))
+def _text(path: Path) -> str:
+    """The text of a view file: UTF-8, with or without a byte order mark. Left in place, the mark
+    would be part of the name of the first CSV column. Opened with the codec ``utf-8-sig``, a file
+    that holds only a part of the mark would read as an empty one."""
+    return path.read_bytes().removeprefix(BOM_UTF8).decode("utf-8")
 
 
-def read_rows(folder: Path, views: tuple[str, ...], reads_catalog: bool) -> Rows:
-    """Read the views present in ``folder``; keys of every row are lowercased."""
+def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
+    """Read the views present in ``folder``, each a CSV or JSON file in UTF-8, with or without a
+    byte order mark; keys of every row are lowercased."""
     if not folder.is_dir():
         raise AdapterError(f"export folder {folder} does not exist")
     files = {p.stem.upper(): p for p in folder.iterdir() if p.suffix.lower() in (".csv", ".json")}
@@ -139,11 +154,11 @@ def read_rows(folder: Path, views: tuple[str, ...], reads_catalog: bool) -> Rows
         if path is None:
             continue
         if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_text(path))
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            data = _csv_rows(path, reads_catalog)
+            data = list(csv.DictReader(io.StringIO(_text(path), newline="")))
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:
@@ -319,26 +334,30 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
     return sorted(out, key=lambda i: (i["constraint_type"], i["name"]))
 
 
-def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[str]:
-    """The foreign keys the views list for a table that the table does not hold, as
-    ``<table>.<constraint>``: a name used twice in one schema with two targets, or a key whose
-    target columns are not found. Sorted, each once."""
+def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
+    """The keys the views list for a table that the table does not hold, as
+    ``<table>.<constraint>``, each list with its name under ``extensions``. A foreign key: a
+    name used twice in one schema with two targets, or a key whose own columns or target columns
+    are not found. A primary or unique key: one whose columns the views do not give. Sorted, each
+    once."""
     held = {
-        (o["name"], k["name"])
+        (o["name"], k["name"], k["constraint_type"])
         for o in objects
         for k in o.get("constraints") or []
-        if k["constraint_type"] == "foreign_key"
     }
     tables = {o["name"] for o in objects if o["object_type"] != "view"}
-    return sorted(
-        {
-            f"{c['table_name']}.{c['constraint_name']}"
-            for c in rows.get("TABLE_CONSTRAINTS", [])
-            if CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper()) == "foreign_key"
-            and c["table_name"] in tables
-            and (c["table_name"], str(c["constraint_name"])) not in held
-        }
-    )
+    lost: dict[str, set[str]] = {KEYS_NOT_READ: set(), DECLARED_KEYS_NOT_READ: set()}
+    for c in rows.get("TABLE_CONSTRAINTS", []):
+        kind = CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper())
+        table = c.get("table_name")
+        if kind is None or table not in tables:
+            continue
+        name = str(c["constraint_name"])
+        if (table, name, kind) in held:
+            continue
+        key = KEYS_NOT_READ if kind == "foreign_key" else DECLARED_KEYS_NOT_READ
+        lost[key].add(f"{table}.{name}")
+    return [(key, sorted(names)) for key, names in lost.items()]
 
 
 def build(
@@ -347,6 +366,8 @@ def build(
     """A snapshot from standard rows, after the flavour adds what its engine has."""
     engine = source.engine or "generic"
     module = flavour_module or flavour(source.engine)
+    if hasattr(module, "prepare"):  # on whole files, before rows are left out
+        rows = module.prepare(rows)
     rows = _schema_filter(rows, schema_of(source))
     if module.READS_CATALOG:
         rows = _one_catalog(rows, source)
@@ -382,9 +403,9 @@ def build(
         "pin": warehouse_pin(engine, target, taken_on),
         "objects": sorted(objects, key=lambda o: o["name"]),
     }
-    extensions = {KEYS_NOT_READ: lost, IN_PART: partly}
-    if lost or partly:
-        document["extensions"] = {key: value for key, value in extensions.items() if value}
+    extensions = {key: value for key, value in {**dict(lost), IN_PART: partly}.items() if value}
+    if extensions:
+        document["extensions"] = extensions
     return Snapshot.model_validate(document)
 
 
@@ -403,14 +424,18 @@ class ExportAdapter:
 
     def read(self, folder: Path, source: Source, taken_on: str | None = None) -> Snapshot:
         module = flavour(source.engine)
-        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS), module.READS_CATALOG)
+        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS))
         return build(rows, source=source, taken_on=taken_on or today(), flavour_module=module)
 
     def export_sql(self, source: Source) -> str:
         """The SQL the owner runs to produce the export, one query per view."""
         module = flavour(source.engine)
         queries: Mapping[str, str] = module.export_queries(source)
-        catalog = catalog_of(source) if module.READS_CATALOG else None
+        # a flavour whose comment depends on the source has a function for it, and its queries
+        # do not depend on the catalog
+        own = hasattr(module, "export_notes")
+        notes = module.export_notes(source) if own else module.EXPORT_NOTES
+        catalog = catalog_of(source) if module.READS_CATALOG and not own else None
         lines = [
             f"-- Export for source {source.id} (engine {source.engine or 'generic'}).",
             "-- Run each query and save its result in one folder as <VIEW>.csv (with a header",
@@ -421,6 +446,7 @@ class ExportAdapter:
         if catalog:
             # quoted as Python does, so a name with a line break stays on the comment line
             lines.insert(1, f"-- Run the queries in a session that reads the catalog {catalog!r}.")
+        lines[-1:-1] = [f"-- {note}" for note in notes]
         for view, sql in queries.items():
             lines += [f"-- {view}", sql.rstrip(";") + ";", ""]
         return "\n".join(lines)

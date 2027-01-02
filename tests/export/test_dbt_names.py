@@ -79,7 +79,7 @@ def test_a_dimension_takes_no_name_that_something_else_has(tmp_path: Path) -> No
     }
     assert _dimensions(result, "genre") == {
         ("categorical", "Name"): "name",
-        ("categorical", "unit-code"): "unit_code",
+        ("categorical", '"unit-code"'): "unit_code",
         ("categorical", "unit_code"): "genre_unit_code",
     }
     assert result.warnings == [

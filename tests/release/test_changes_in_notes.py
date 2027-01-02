@@ -59,6 +59,37 @@ def _section(notes: str, version: str) -> str:
     return notes[notes.index(f"## {version} - ") :]
 
 
+@pytest.mark.parametrize("right", ["'$'", "LOWER('$')", "(LOWER('$'))"])
+def test_a_field_left_of_an_arrow_in_a_predicate_is_named(
+    right: str, model: Path, tmp_path: Path
+) -> None:
+    """No other element names the field, so a change of it counts for the consumer only when the
+    predicate is read with it, also beside a call (D-017)."""
+
+    def edit(data: dict[str, Any]) -> None:
+        data["status"] = "draft"
+        predicate = f"invoice.BillingCity ->> {right} IS NOT NULL"
+        data["concepts"].append({"id": "odd", "meaning": "A filter.", "predicate": predicate})
+
+    _reword(model, edit)
+    build(model, tmp_path / "v2", "0.2.0", "2026-10-28")
+    path = model / "physical" / "entities" / "invoice.yaml"
+    entity = load(path).data
+    (field,) = [f for f in entity["fields"] if f["name"] == "BillingCity"]
+    field["type"] = "BIGINT"
+    path.write_text(dump_yaml(entity), encoding="utf-8")
+    build(model, tmp_path / "v3", "0.3.0", "2026-10-29", previous=tmp_path / "v2")
+    notes = _section((tmp_path / "v3" / NOTES).read_text(encoding="utf-8"), "0.3.0")
+    assert "field invoice.BillingCity (named by concept odd): type" in notes
+
+
+@pytest.mark.parametrize("key", ["join", "expression"])
+@pytest.mark.parametrize("arrow", ["->", " -> "])
+def test_a_join_and_a_measure_expression_name_the_fields_of_before(key: str, arrow: str) -> None:
+    text = f"track.GenreId = genre.GenreId{arrow}ABS(0)"
+    assert changes._refs({key: text}) == {("track", "GenreId")}
+
+
 def test_the_new_section_lists_the_changes_as_the_command_prints_them(
     model: Path, tmp_path: Path
 ) -> None:

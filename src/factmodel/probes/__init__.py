@@ -759,33 +759,31 @@ def _group_pattern_matches(query: exp.Expr, dialect: str) -> exp.Expr:
 
     PostgreSQL gets the call as ``x ~ p``, and it gives ``~`` and ``||`` one rank and reads them
     from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and ``a || x ~ p`` is ``(a || x) ~ p``. So
-    its text gets parentheses around such a pattern and around each call that a text join of these
-    forms holds. The first call of a join needs them for DuckDB, which gets the text as sqlglot
-    reads it, with the rest of the join in the pattern.
+    its text gets parentheses around each text join and each such call in these forms, needed or
+    not: then the order of the operators decides nothing, and sqlglot reads the text back right.
 
-    The text for each dialect gets them around a text join inside these forms that is a later
-    operand of another one: ``'x' || CONCAT(a, b)`` is written ``'x' || a || b``, and PostgreSQL
-    joins two numbers only there. PostgreSQL also gets them around a ``CONCAT`` under ``COLLATE``,
-    which binds tighter than ``||``. Everything else is written as it was, so the fingerprint of its
-    probe stays."""
+    The text for DuckDB, which gets a function, has them only around a text join that is a later
+    operand of another one: ``'x' || CONCAT(a, b)`` would be ``'x' || a || b``, and PostgreSQL joins
+    two numbers only there. A query with none of these forms, or with the parentheses they need, is
+    written as it was, so the fingerprint of its probe stays."""
     query = query.copy()
     calls = [c for c in query.find_all(exp.RegexpLike) if c.args.get("flag") is None]
-    forms = [_whole_form(c) for c in calls if _has_joined_pattern(c) or _is_behind_a_join(c)]
     grouped: dict[int, exp.Expr] = {}
-    for form in forms:
-        texts = [n for n in form.find_all(exp.DPipe, exp.Concat) if _is_text_join(n)]
-        parts: list[exp.Expr] = [n for n in texts if _is_operand(n) and not _is_first(_outer(n))]
+    for call in calls:
+        if not (_has_joined_pattern(call) or _is_behind_a_join(call)):
+            continue
+        form = list(_whole_form(call).walk())
+        texts = [n for n in form if _is_text_join(n)]
+        parts = [n for n in texts if _is_later_operand(n)]
         if _is(dialect, Postgres):
-            held = [c for c in form.find_all(exp.RegexpLike) if c.args.get("flag") is None]
-            parts += [c for c in held if _is_operand(c)]
-            parts += [p for p in (_inner(c.expression) for c in held) if _is_text_join(p)]
-            parts += [n for n in texts if isinstance(_outer(n, collate=False).parent, exp.Collate)]
-        grouped |= {id(n): n for n in parts}
+            held = [n for n in form if any(n is c for c in calls)]
+            if any(_needs_parentheses(n) for n in texts + held):
+                parts = texts + held
+        grouped |= {id(n): n for n in parts if not isinstance(n.parent, exp.Paren)}
     for node in grouped.values():
-        if not isinstance(node.parent, exp.Paren):
-            paren = exp.Paren()
-            node.replace(paren)
-            paren.set("this", node)
+        paren = exp.Paren()
+        node.replace(paren)
+        paren.set("this", node)
     return query
 
 
@@ -818,15 +816,23 @@ def _outer(node: exp.Expr, collate: bool = True) -> exp.Expr:
     return node
 
 
-def _inner(pattern: exp.Expr) -> exp.Expr:
-    """What the pattern is without ``COLLATE``, parentheses and a ``CONCAT`` of one argument."""
-    while isinstance(pattern, exp.Collate | exp.Paren) or _is_alone(pattern):
-        pattern = next(pattern.iter_expressions())
-    return pattern
+def _is_later_operand(join: exp.Expr) -> bool:
+    """Whether the text join is an operand of another one, but not the first."""
+    outer = _outer(join)
+    return _is_text_join(outer.parent) and not _is_first(outer)
 
 
-def _is_operand(node: exp.Expr) -> bool:
-    return _is_text_join(_outer(node).parent)
+def _needs_parentheses(node: exp.Expr) -> bool:
+    """Whether PostgreSQL, or sqlglot when it reads the text back, takes the text join or the call
+    apart: a later operand of ``||`` or ``~``, the first operand of ``||`` if it is a call, and a
+    text join under ``COLLATE``, which binds tighter."""
+    outer = _outer(node)
+    if _is_text_join(outer.parent) and isinstance(node, exp.RegexpLike):
+        return True
+    if _is_text_join(node) and isinstance(_outer(node, collate=False).parent, exp.Collate):
+        return True
+    beside = _is_text_join(outer.parent) or isinstance(outer.parent, exp.RegexpLike)
+    return beside and not _is_first(outer)
 
 
 def _has_joined_pattern(call: exp.Expr) -> bool:

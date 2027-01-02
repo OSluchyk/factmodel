@@ -282,6 +282,13 @@ GROUPED = [
         PAIR,
         False,
     ),
+    (
+        "pattern in a CONCAT of one",
+        f"CONCAT(REGEXP_LIKE(item.s, CONCAT({PATTERN})), 'y', {CALL}) = 'trueytrue'",
+        "abc",
+        PAIR,
+        False,
+    ),
     ("null", JOINED, "seven", ALL_OF_SEVEN, False),
     ("null", JOINED, "abc", PAIR, False),
     ("null", JOINED, "split", PAIR, False),
@@ -332,6 +339,13 @@ def test_a_concat_under_collate_stays_one_operand(
     probe = _probe(ID + join, "postgres")
     assert on_postgres(probe) == _named(counts)
     assert on_duckdb(probe) == _named(counts)
+
+
+@pytest.mark.parametrize("stored", ["postgres", "duckdb"])
+def test_a_call_that_is_a_pattern_is_refused(on_postgres: Count, stored: str) -> None:
+    """A truth value is no pattern; PostgreSQL has one for ``((c ~ s) || 'x') ~ (p || q)``."""
+    join = f"REGEXP_LIKE(target.c, REGEXP_LIKE(item.s || 'x', {PATTERN}))"
+    assert on_postgres(_probe(ID + join, stored), "abc") == FAILED
 
 
 @pytest.mark.parametrize("stored", ["postgres", "duckdb"])

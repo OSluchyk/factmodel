@@ -394,7 +394,7 @@ def test_a_rule_with_four_parts_beside_another_form_stays_unverified(
         *("EXISTS (VALUES (1))", "EXISTS ((VALUES (1)))", "state = ANY (VALUES ('MA'))"),
         *("state.value('/x') = 1", "person.meta.value('/x') = 1", "visit.meta.exist('/x') = 1"),
         *("oth.lake.dwh.dim_person.meta.value('/x') = 1", f"{FOUR}.state.value('/x') = 1"),
-        *(f"{FOUR}.meta.value('/x') = 1", f"@{FOUR}.sk = 1", f"{FOUR}.$x = 1"),
+        *(f"{FOUR}.meta.value('/x') = 1", f"@{FOUR}.sk = 1", f":{FOUR}.sk = 1", f"{FOUR}.$x = 1"),
         *("(state).value('/x') = 1", "state.x.value('/x') = 1"),
         *("state = (VALUES ('MA'))", "state IN (SELECT 'MA')", "EXISTS (FROM visit)"),
         *("person_id IN visit", "person_id IN main.visit", "person_id IN 'visit'"),

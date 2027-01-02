@@ -25,7 +25,7 @@ Three other ways were open. To leave out the part with a note needs a rule for e
 
 - The exit status changes also for a layer whose files were the right ones, such as a rollup, a grain in dbt, a distinct rule or a values table whose field the export did not write. A script that exported such a layer now stops. Run `fact check` and mend the field that the line names.
 - What the export refused before keeps its line and comes first, such as an entity that is not in the model, a text that does not read or a dialect that is not known.
-- A name is held as the text gives it. In a YAML block (`predicate: |`) the text `e.a = e.b` ends in a line end, so its last field is `b\n`: the gate fails it and the export refuses it.
+- A name is held as the text gives it. The one line end that a YAML block (`predicate: |`) leaves after an equality is no part of the last name. When this was decided it was read as one, so the gate failed `e.a = e.b` in a block for a field `b\n`, and the export refused it, also where `b` is declared. Now a block is refused as the text on one line is: `invoice_line.Quantity = invoice_line.Nope` for `Nope`.
 - With several such fields the line names one of them, and `fact check` may name another first.
 - A declared field whose name reads as an expression, such as `Quantity/2`, is exported as before.
 - No schema change, no key and no value.

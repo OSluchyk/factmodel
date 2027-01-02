@@ -65,7 +65,10 @@ def _export(root: Path, target: str) -> dict[str, bytes]:
     result = CliRunner().invoke(app, [*args, "--root", str(root), "--out", str(out)])
     assert result.exit_code == 0, result.output
     files = (path for path in sorted(out.rglob("*")) if path.is_file())
-    return {str(path.relative_to(out)): path.read_bytes() for path in files}
+    written = {str(path.relative_to(out)): path.read_bytes() for path in files}
+    assert written["EXPORT_NOTES.md"]
+    assert any(text for name, text in written.items() if name.endswith((".yaml", ".yml")))
+    return written
 
 
 def _same_exports(line: Path, block: Path, filters: int) -> None:

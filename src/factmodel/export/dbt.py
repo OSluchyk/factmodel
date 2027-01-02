@@ -756,6 +756,8 @@ class _Ends:
         held = next((e for e in found if e["name"] == name), None)
         if held is None:
             found.append({"name": name, "type": kind, "expr": column[1]})
+        elif held["expr"] == column[1] and isinstance(column[1], _Quoted):
+            held["expr"] = column[1]  # one entity for both texts, and it reads the field of the SQL
         return held is None or held["expr"] == column[1]
 
     def _link(self, link: _Join) -> tuple[Column, bool] | None:

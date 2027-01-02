@@ -347,6 +347,26 @@ def test_the_quotes_of_a_join_are_no_part_of_the_name(tmp_path: Path) -> None:
     assert '"person_id"' in {e["expr"] for e in sm["entities"]}
 
 
+@pytest.mark.parametrize("first", [0, 1])
+def test_two_joins_that_share_a_text_read_the_field_of_the_sql(first: int, tmp_path: Path) -> None:
+    """One names a field whose own name holds quotes. They make one entity, in either order."""
+
+    def track(data: dict[str, Any]) -> None:
+        data["fields"].append(_field('"GenreId"'))
+        link = _link(data, "to-genre")
+        link["join"] = 'track."GenreId" = genre.GenreId ;'
+        again = {"key": "again", "join": 'track."GenreId" = genre.GenreId'}
+        data["relationships"].append(link | again)
+
+    def layer(data: dict[str, Any]) -> None:
+        data["status"] = "draft"
+        data["joins"].remove("track.to-genre")
+        data["joins"] += ["track.to-genre", "track.again"][:: 1 - 2 * first]
+
+    result = _export(_copy(tmp_path, "chinook", track=track, layer=layer))
+    assert _ends(result, "chinook")["track"]["genre"] == ("foreign", '"GenreId"')
+
+
 @pytest.mark.parametrize(("field", "text"), [("GenreId", '"GenreId"'), ("a-b", '"a-b"')])
 def test_a_join_with_an_ending_has_its_quotes_once(field: str, text: str, tmp_path: Path) -> None:
     def track(data: dict[str, Any]) -> None:

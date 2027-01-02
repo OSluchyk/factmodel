@@ -1508,14 +1508,16 @@ def _without_four_parts(layer: Layer, model: Model) -> Layer:
         name.lower()
         for e in model.entities.values()
         for f in e.fields
-        for name in (f.name, f.path.split(".")[0].removesuffix("[]") if f.path else f.name)
+        for name in (f.name, re.sub(r"(\[\])+$", "", f.path.split(".")[0]) if f.path else f.name)
     }
+
+    known = fields | set(last) | {name.lower() for name in model.entities}
 
     def bare(item: LayerEntity) -> LayerEntity:
         table = named.get(item.entity, [])
         if len(table) != by_role.FOUR_PARTS or last[table[-1]] > 1 or fields & set(table):
             return item
-        rule = by_role.without_table(item.current_row_rule or "", table)
+        rule = by_role.without_table(item.current_row_rule or "", table, known)
         return item.model_copy(update={"current_row_rule": rule})
 
     return layer.model_copy(update={"entities": [bare(item) for item in layer.entities]})

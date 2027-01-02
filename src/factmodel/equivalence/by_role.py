@@ -274,13 +274,13 @@ def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
     return _by_column(tree, lambda table: is_table_of(table, item.entity))
 
 
-def without_table(rule: str, table: list[str]) -> str:
+def without_table(rule: str, table: list[str], known: set[str]) -> str:
     """A rule with no name of its table before its fields, where that name has the four parts
     ``table``, in lower case: ``srv.lake.dwh.person.valid_to`` is the field ``valid_to``. The
     parser reads five names as a path below a column. A rule with a subquery, a star, a path
     written with points below a field, or a field under any other name stays as it is, and so does
-    one that does not parse. A field is put in quotes, so that one named like a word of SQL stays
-    a field."""
+    one that does not parse. ``known`` holds the names of the fields and tables of the model. A
+    field is put in quotes, so that one named like a word of SQL stays a field."""
     try:
         tree, tokens = sqlglot.parse_one(rule), sqlglot.tokenize(rule)
     except Exception:  # as for a reference: whatever the parser fails with
@@ -290,7 +290,7 @@ def without_table(rule: str, table: list[str]) -> str:
         tree.find(exp.Star, exp.Columns)
         or _reads_rows(tree, named)
         or any(column.table and id(column) not in named for column in tree.find_all(exp.Column))
-        or any(id(dot.this) not in named and _is_path(dot) for dot in tree.find_all(exp.Dot))
+        or any(id(dot.this) not in named and _is_path(dot, known) for dot in tree.find_all(exp.Dot))
     ):
         return rule
     # the same fields in the text: nine tokens, each name and the points between them
@@ -312,14 +312,16 @@ def without_table(rule: str, table: list[str]) -> str:
 
 
 def _reads_rows(rule: exp.Expr, named: set[int]) -> bool:
-    """Whether a rule holds a subquery, or what may be one: ``VALUES``, a name after ``IN`` with no
-    brackets, which is a table to SQLite, and ``TABLE visit`` in brackets, which the parser reads
-    as a name with an alias. ``named`` holds the fields that the rule names with their table."""
-    if rule.find(exp.Query, exp.Values):
+    """Whether a rule holds a subquery, or what may be one: ``VALUES``, a name or a function after
+    ``IN`` with no brackets, which is a table to SQLite, and ``TABLE visit`` in brackets, which the
+    parser reads as a name with an alias. ``named`` holds the fields that the rule names with
+    their table."""
+    if rule.find(exp.Query, exp.Values, exp.Table):
         return True
     after_in = [found.args.get("field") for found in rule.find_all(exp.In)]
+    lists = (exp.Array, exp.Parameter, exp.Placeholder)
     return any(
-        isinstance(name, exp.Column) or (isinstance(name, exp.Dot) and id(name.this) not in named)
+        name is not None and not isinstance(name, lists) and id(name.this) not in named
         for name in after_in
     ) or any(isinstance(brackets.this, exp.Alias) for brackets in rule.find_all(exp.Paren))
 
@@ -334,11 +336,15 @@ def _is_field_of(dot: exp.Dot, table: list[str]) -> bool:
     )
 
 
-def _is_path(dot: exp.Dot) -> bool:
-    """Whether the points stand in a field, and not before the name of a function."""
+def _is_path(dot: exp.Dot, known: set[str]) -> bool:
+    """Whether the points may stand in a field, and not only before the name of a function, as in
+    ``dbo.f(1)``. ``meta.value('/x')`` may ask a field ``meta``, so no name there is ``known``."""
     while isinstance(dot.parent, exp.Dot):
         dot = dot.parent
-    return not isinstance(dot.expression, exp.Func)
+    *names, last = dot.flatten(unnest=False)
+    return not isinstance(last, exp.Func) or any(
+        not isinstance(name, exp.Identifier) or name.name.lower() in known for name in names
+    )
 
 
 def _by_column(tree: exp.Expr, outer: Callable[[exp.Table], bool]) -> exp.Expr:

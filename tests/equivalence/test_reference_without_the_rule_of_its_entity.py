@@ -301,6 +301,11 @@ IN_FOUR_PARTS = {
         f"{FOUR}.valid_to IS NULL AND sk * 2 > 1 AND state IN ('MA', 'TX') AND sk IN ({FOUR}.sk)",
         "valid_to IS NULL AND sk * 2 > 1 AND state IN ('MA', 'TX') AND sk IN (sk)",
     ),
+    "a field after IN": (f"{FOUR}.valid_to IS NULL AND sk IN {FOUR}.sk", f"{RULE} AND sk IN sk"),
+    "beside functions of a schema": (
+        f"{FOUR}.valid_to IS NULL AND dwh.f(sk) = 1 AND lake.dwh.f({FOUR}.sk) = 1",
+        f"{RULE} AND dwh.f(sk) = 1 AND lake.dwh.f(sk) = 1",
+    ),
     "in a function": (
         f"dbo.f({FOUR}.valid_to, 'a.b') IS NULL OR CAST({FOUR}.valid_to AS DATE) > '2026-01-01'",
         "dbo.f(valid_to, 'a.b') IS NULL OR CAST(valid_to AS DATE) > '2026-01-01'",
@@ -378,11 +383,15 @@ def test_a_rule_with_four_parts_beside_another_form_stays_unverified(
         *("COUNT(* EXCLUDE (sk)) > 0", "COLUMNS(*) IS NULL", "COLUMNS('v.*') IS NULL"),
         *("state IN (VALUES ('MA'), ('TX'))", "state NOT IN (VALUES ('CA'))"),
         *("EXISTS (VALUES (1))", "EXISTS ((VALUES (1)))", "state = ANY (VALUES ('MA'))"),
+        *("state.value('/x') = 1", "person.meta.value('/x') = 1", "visit.meta.exist('/x') = 1"),
+        *("oth.lake.dwh.dim_person.meta.value('/x') = 1", f"{FOUR}.state.value('/x') = 1"),
+        *("(state).value('/x') = 1", "state.x.value('/x') = 1"),
         *("state = (VALUES ('MA'))", "state IN (SELECT 'MA')", "EXISTS (FROM visit)"),
-        *("person_id IN visit", "state = ANY (TABLE visit)"),
+        *("person_id IN visit", "person_id IN main.visit", "person_id IN 'visit'"),
+        *("sk IN pragma_user_version()", "state IN dbo.f(1)", "state = ANY (TABLE visit)"),
     ],
 )
-def test_a_rule_with_four_parts_and_a_star_or_a_subquery_stays_unverified(
+def test_a_rule_with_four_parts_and_a_form_that_may_be_more_stays_unverified(
     tmp_path: Path, condition: str
 ) -> None:
     """Also where the reference leaves it out, and has a column named like a part of the table."""
@@ -406,11 +415,13 @@ def test_a_rule_with_four_parts_that_may_mean_something_else_stays_unverified(
 
 def test_only_the_name_before_a_field_is_taken_out() -> None:
     rest = "IS NULL AND f(srv, lake, dwh, dim_person, sk) = 'srv.lake.dwh.dim_person.sk'"
-    bare = by_role.without_table(f"{FOUR}.valid_to {rest}", FOUR.split("."))
+    bare = by_role.without_table(f"{FOUR}.valid_to {rest}", FOUR.split("."), set())
     assert bare == f'"valid_to" {rest}'
 
 
-@pytest.mark.parametrize(("name", "path"), [("x", "srv.x"), ("x", "SRV[].x"), ("srv", "a.srv")])
+@pytest.mark.parametrize(
+    ("name", "path"), [("x", "srv.x"), ("x", "SRV[].x"), ("x", "srv[][].x"), ("srv", "a.srv")]
+)
 def test_a_rule_with_four_parts_that_may_be_a_nested_field_stays_unverified(
     tmp_path: Path, name: str, path: str
 ) -> None:
@@ -449,7 +460,7 @@ def test_a_rule_the_parser_fails_on_stays_as_it_is(tmp_path: Path) -> None:
 def test_every_field_of_the_table_or_a_type_is_no_field_of_the_rule() -> None:
     in_a_type = f"{FOUR}.{RULE} AND CAST(sk AS {FOUR}.sk) = 1"
     for rule in (f"{FOUR}.* IS NULL", f"{FOUR}.{RULE} AND COUNT({FOUR}.*) > 1", in_a_type):
-        assert by_role.without_table(rule, FOUR.split(".")) == rule
+        assert by_role.without_table(rule, FOUR.split("."), set()) == rule
 
 
 def test_the_rule_of_a_role_with_four_parts_stays_unverified(tmp_path: Path) -> None:

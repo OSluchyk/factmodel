@@ -27,11 +27,11 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope
 
-from factmodel.equivalence import four_parts
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model.types import Layer, LayerEntity
 
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
+FOUR_PARTS = 4  # the most names the parser keeps in a column
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
@@ -56,6 +56,8 @@ PASSING = (
 ENDING = (exp.Select, exp.CTE, exp.From, exp.Join, exp.Lateral, exp.Group, exp.Exists)
 # with one of these a SELECT gives the first rows of its order
 FIRST_ROWS = ("limit", "offset", "distinct")
+# what may stand around a whole query and leaves it the same query
+BRACKETS = (exp.Subquery, exp.Paren, exp.Order, exp.Limit, exp.Offset, exp.Fetch)
 
 # what a query does with the current-row rule of a role
 APPLIED = ""
@@ -263,18 +265,67 @@ def _test(select: exp.Select) -> exp.Expr | None:
     return None if isinstance(found, exp.Select) else found
 
 
-def _rule(
-    item: LayerEntity, is_table_of: IsTableOf, table: list[str] | None = None
-) -> exp.Expr | None:
-    """The current-row rule of an item; None when it has none or does not parse. ``table`` is the
-    name of its table, where that has four parts and the rule may write it before a field."""
+def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
+    """The current-row rule of an item; None when it has none or does not parse."""
     try:
         tree = sqlglot.parse_one(item.current_row_rule or "")
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
-    if table is not None:
-        tree = four_parts.bare(tree, table)
-    return _by_column(tree, lambda named: is_table_of(named, item.entity))
+    return _by_column(tree, lambda table: is_table_of(table, item.entity))
+
+
+def without_table(rule: str, table: list[str]) -> str:
+    """A rule with no name of its table before its fields, where that name has the four parts
+    ``table``, in lower case: ``srv.lake.dwh.person.valid_to`` is the field ``valid_to``. The
+    parser reads five names as a path below a column. A rule with a subquery, a path, or a field
+    under any other name stays as it is. A field is put in quotes, so that one named like a word
+    of SQL stays a field."""
+    if len(table) != FOUR_PARTS:
+        return rule
+    try:
+        tree, tokens = sqlglot.parse_one(rule), sqlglot.tokenize(rule)
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return rule
+    named = {id(dot.this) for dot in tree.find_all(exp.Dot) if _is_field_of(dot, table)}
+    if (
+        tree.find(exp.Query)
+        or any(column.table and id(column) not in named for column in tree.find_all(exp.Column))
+        or any(id(dot.this) not in named and _is_path(dot) for dot in tree.find_all(exp.Dot))
+    ):
+        return rule
+    # the same fields in the text: nine tokens, each name and the points between them
+    size = 2 * FOUR_PARTS + 1
+    points = [token.token_type == sqlglot.TokenType.DOT for token in tokens]
+    starts = [
+        at
+        for at in range(len(tokens) - size + 1)
+        if [token.text.lower() for token in tokens[at : at + size - 1 : 2]] == table
+        and all(points[at + 1 : at + size : 2])
+    ]
+    if len(starts) != len(named):
+        return rule
+    for at in reversed(starts):
+        name = tokens[at + size - 1]
+        quoted = exp.to_identifier(name.text, quoted=True).sql()
+        rule = rule[: tokens[at].start] + quoted + rule[name.end + 1 :]
+    return rule
+
+
+def _is_field_of(dot: exp.Dot, table: list[str]) -> bool:
+    """Whether a path is one field after the whole name of a table, and nothing below it."""
+    return (
+        isinstance(dot.this, exp.Column)
+        and [part.name.lower() for part in dot.this.parts] == table
+        and isinstance(dot.expression, exp.Identifier)
+        and not isinstance(dot.parent, exp.Dot)
+    )
+
+
+def _is_path(dot: exp.Dot) -> bool:
+    """Whether the points stand in a field, and not before the name of a function."""
+    while isinstance(dot.parent, exp.Dot):
+        dot = dot.parent
+    return not isinstance(dot.expression, exp.Func)
 
 
 def _by_column(tree: exp.Expr, outer: Callable[[exp.Table], bool]) -> exp.Expr:
@@ -460,14 +511,12 @@ def rules(
     entity_of: EntityOf,
     is_table_of: IsTableOf,
     in_doubt: Callable[[exp.Table], bool],
-    four_parts_of: Callable[[LayerEntity], list[str] | None],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """'<role>: <why>' for each role of ``items`` that has a current-row rule and that the query
     reads without it, and for each of which that cannot be told. Every table of the role in the
     query is judged on its own: one that reads the rows of the rule vouches for no other.
     ``scopes`` holds the SELECTs the query reads. A table ``in_doubt`` may be that of no item, so
-    it is not known to miss the rule. ``four_parts_of`` gives the name of the table of an item where
-    the rule may write all its four parts before a field."""
+    it is not known to miss the rule."""
     missing, unverified = [], []
     for item in items:
         found = set()
@@ -479,7 +528,7 @@ def rules(
                     continue
                 why = _applied(
                     *(item, scope, alias, table, scopes, conditions, columns),
-                    *(entity_of, is_table_of, four_parts_of(item)),
+                    *(entity_of, is_table_of),
                 )
                 found.add(IN_DOUBT if why == NO_RULE and in_doubt(table) else why)
         if NO_RULE in found:
@@ -503,10 +552,9 @@ def _applied(
     columns: Columns,
     entity_of: EntityOf,
     is_table_of: IsTableOf,
-    whole_name: list[str] | None,
 ) -> str:
     """What the query does with the current-row rule of a role, for one table that is read in it."""
-    tree = _rule(item, is_table_of, whole_name)
+    tree = _rule(item, is_table_of)
     if tree is None:
         return UNREAD_RULE
     fields = {f for c in tree.find_all(exp.Column) if not _inner(c, tree) for f in _path(c)}
@@ -613,14 +661,27 @@ def _takes_first_rows(ordered: exp.Expr | None) -> bool:
     return any(map(ordered.args.get, FIRST_ROWS))
 
 
+def _under_exists(select: exp.Expr) -> bool:
+    """Whether a SELECT is itself the query of an ``EXISTS``, in brackets or not. The brackets may
+    have an order or a limit of their own. ``EXISTS(array, x -> ...)`` asks no query."""
+    node = select
+    while node.arg_key == "this" and isinstance(node.parent, BRACKETS):
+        node = node.parent
+    asks = node.parent
+    return isinstance(asks, exp.Exists) and node.arg_key == "this" and not asks.expression
+
+
 def _ordered_by_name(scope: Scope) -> list[exp.Column]:
     """The columns behind the names by which a SELECT orders what it gives out, where it takes the
-    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field."""
+    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field. A column
+    that carries its table in the query as the trace reads it is that field, not an item. Directly
+    under an ``EXISTS`` it still counts for both."""
     select = scope.expression
     order = select.args.get("order")
     if not isinstance(select, exp.Select) or order is None or not _takes_first_rows(select):
         return []
-    names = {column.name for column in order.find_all(exp.Column)}
+    in_exists = _under_exists(select)
+    names = {column.name for column in order.find_all(exp.Column) if in_exists or not column.table}
     return [
         column
         for projection in select.selects

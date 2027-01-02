@@ -18,6 +18,7 @@ from factmodel.model.types import Source
 EXTRA_VIEWS = ("COLUMN_FIELD_PATHS", "TABLE_OPTIONS", "CONSTRAINT_COLUMN_USAGE")
 # the queries name the project and the dataset, and a project may hold a dot
 READS_CATALOG = False
+EXPORT_NOTES: tuple[str, ...] = ()
 
 
 def enforced(engine: str) -> bool:

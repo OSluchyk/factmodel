@@ -8,29 +8,40 @@ have, with no alias, and by the physical name of the table.
 
 import re
 from pathlib import Path
-from typing import Any
 
 import pytest
-import sqlglot
 
-from factmodel.equivalence import four_parts, harness
+from factmodel.equivalence import by_role, harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem
 from factmodel.model.loader import Model, load_model
 from factmodel.model.types import Layer
 from tests.equivalence.test_reference_that_reads_a_role import (
     APPLIED,
+    BY_ANOTHER_TABLE,
+    BY_ITS_OWN_DATE,
+    DEEPER,
+    DIRECTLY,
+    IN_AN_EXISTS,
     KEEPS,
     KEPT,
+    LAST_DAY,
     LEFT_TO_IT,
+    LIST_BESIDE,
     MISSING,
     NESTED_BESIDE,
+    NO_LIMIT,
+    NO_LIST,
+    NOT_PLAIN,
     OTHER,
     OTHERWISE,
     OVER_A_CTE,
     OVER_THE_TABLE,
     RULES,
+    WITH_ONE,
     WITHOUT,
+    _ordered,
+    of_rules,
 )
 from tests.gate.test_roles_of_an_entity import AT, EVERY, NOW, TO_AT, _with_roles
 from tests.gate.test_rows_picked_by_a_join import LAYER, PERSON, RULE, _change
@@ -229,9 +240,7 @@ QUALIFIED = {
 }
 
 
-@pytest.mark.parametrize(
-    "name", ["main.person", "dwh.dim_person", "lake.dwh.dim_person", "srv.lake.dwh.dim_person"]
-)
+@pytest.mark.parametrize("name", ["main.person", "dwh.dim_person", "lake.dwh.dim_person"])
 @pytest.mark.parametrize("prefix", ["", "person.", "{t}."])
 def test_a_field_with_the_schema_of_its_table_is_a_field_of_it(
     tmp_path: Path, name: str, prefix: str
@@ -256,237 +265,130 @@ def test_a_field_with_the_schema_of_its_table_is_a_field_of_it(
 
 FOUR = "srv.lake.dwh.dim_person"
 THREE = "lake.dwh.dim_person"
-IN_FOUR_PARTS = {
-    **QUALIFIED,
-    "no rule": "SELECT COUNT({t}.sk) FROM {t}",
-    "another condition": "SELECT COUNT({t}.sk) FROM {t} WHERE {t}.valid_to IS NOT NULL",
-    "every field": "SELECT {t}.* FROM {t} WHERE {t}.valid_to IS NULL",
-    "in a subquery": "SELECT COUNT(*) FROM {t} WHERE {t}.valid_to IS NULL AND {t}.sk IN "
-    "(SELECT visit.person_id FROM visit WHERE visit.person_id = {t}.person_id)",
-    "beside a path of six parts": "SELECT COUNT(*) FROM {t} WHERE {t}.valid_to IS NULL "
-    "AND srv.lake.dwh.dim_person.sk.x > 1",
-    "beside another table of four parts": "SELECT COUNT(*) FROM {t} JOIN s.l.d.other "
-    "ON {t}.sk = s.l.d.other.sk WHERE {t}.valid_to IS NULL",
-    "beside a CTE that nothing reads": "WITH srv AS (SELECT 1 AS k) SELECT COUNT(*) FROM {t} "
-    "WHERE {t}.valid_to IS NULL",
-    "beside a CTE under another name": "WITH srv AS (SELECT 1 AS k) SELECT COUNT(*) FROM {t}, "
-    "srv AS q WHERE {t}.valid_to IS NULL",
-    "beside a literal": "WITH c AS (SELECT 'srv') SELECT COUNT(*) FROM {t}, c "
-    "WHERE {t}.valid_to IS NULL",
-    "beside a literal in a cast": "WITH c AS (SELECT CAST('srv' AS VARCHAR), ('srv')) "
-    "SELECT COUNT(*) FROM {t}, c WHERE {t}.valid_to IS NULL",
-    "beside a CTE that deletes": "WITH c AS (DELETE FROM x RETURNING y) SELECT COUNT(*) "
-    "FROM {t}, c WHERE {t}.valid_to IS NULL",
-    "beside a function in a CTE": "WITH c AS (SELECT dbo.srv(1)) SELECT COUNT(*) FROM {t}, c "
-    "WHERE {t}.valid_to IS NULL",
-    "beside a CTE that names its columns": "WITH c(k) AS (SELECT visit.lake FROM visit) "
-    "SELECT COUNT(*) FROM {t}, c WHERE {t}.valid_to IS NULL",
-    "beside a function after APPLY": "SELECT COUNT(*) FROM {t} CROSS APPLY dwh(1) "
-    "WHERE {t}.valid_to IS NULL",
-    "beside a table after APPLY": "SELECT COUNT(*) FROM {t} CROSS APPLY dwh AS a "
-    "WHERE {t}.valid_to IS NULL",
-    "into a table": "INSERT INTO srv SELECT {t}.sk FROM {t} WHERE {t}.valid_to IS NULL",
-    "beside a UNION of VALUES": "WITH e AS ((VALUES (1)) UNION SELECT 1) SELECT COUNT(*) "
-    "FROM {t}, e WHERE {t}.valid_to IS NULL",
-}
-ROLE_P = NOW | {"role": "p"}
+BOTH = "{t}valid_to IS NULL AND {t}valid_from IS NOT NULL"
 
 
 def _four_parts(
     folder: Path,
-    item: dict[str, object],
-    rule: str = RULE,
+    rule: str,
+    item: dict[str, object] = BY_RULE,
     name: str = FOUR,
-    other: tuple[str, str] = ("clinic", "clinic"),
+    clinic: str = "clinic",
 ) -> tuple[Layer, Model]:
     """The layer with the item, and ``person`` with a table of four parts and the rule."""
     folder.mkdir()
     root = _with_roles(folder, item | {"current_row_rule": rule}, joins=[])
-
-    def change(d: dict[str, Any]) -> None:
-        d.update(physical_name=name)
-        d["keys"].update(current_row_rule=rule)
-
-    _change(root, PERSON, change)
-    entity, table = other
-    _change(root, PERSON.replace("person", entity), lambda d: d.update(physical_name=table))
+    _change(
+        root,
+        PERSON,
+        lambda d: (d.update(physical_name=name), d["keys"].update(current_row_rule=rule)),
+    )
+    _change(root, PERSON.replace("person", "clinic"), lambda d: d.update(physical_name=clinic))
     return _load(root)
 
 
-def _fields_as(query: str, prefix: str) -> str:
-    """``query`` with each field of the table under another name of it, the table as it is."""
-    fields = re.compile(rf'{re.escape(FOUR)}\.(?=\w+(?!\.)\b|\*|")', re.IGNORECASE)
-    return fields.sub(f"{prefix}.", query)
-
-
-@pytest.mark.parametrize("item", [BY_RULE, ROLE_P], ids=["no role", "role"])
-def test_a_field_with_all_four_parts_of_its_table_is_read_as_with_three(
-    tmp_path: Path, item: dict[str, object]
-) -> None:
-    layer, model = _four_parts(tmp_path / "m", item)
-    for label, form in IN_FOUR_PARTS.items():
-        query = form.format(t=FOUR, T=FOUR.upper())
-        three = _fields_as(query, THREE)
-        assert three != query
-        assert tracing.trace(query, layer, model) == tracing.trace(three, layer, model), label
-        quoted = query.replace(FOUR, '"SRV"."lake"."Dwh"."dim_person"')
-        assert tracing.trace(quoted, layer, model) == tracing.trace(three, layer, model), label
-
-
-def test_the_rule_on_a_field_with_four_parts_is_applied(tmp_path: Path) -> None:
-    layer, model = _four_parts(tmp_path / "m", BY_RULE)
-    for form in QUALIFIED.values():
-        assert _asked(form.format(t=FOUR, T=FOUR.upper()), layer, model) == ((), ())
-    unruled = f"SELECT COUNT({FOUR}.sk) FROM {FOUR}"
-    assert _asked(unruled, layer, model) == ((_of(WITHOUT),), ())
-    found = tracing.trace(f"{unruled} WHERE {FOUR}.valid_to IS NULL", layer, model)
-    assert (found.fields, found.unresolved) == (("person.sk", "person.valid_to"), 0)
-
-
-def test_a_role_keeps_its_line_for_a_field_with_four_parts(tmp_path: Path) -> None:
-    query = f"SELECT COUNT(*) FROM {FOUR} WHERE {FOUR}.valid_to IS NULL"
-    found = tracing.trace(query, *_four_parts(tmp_path / "m", ROLE_P))
-    assert (found.fields, found.unresolved) == (("p.valid_to",), 0)
-    assert found.rule_unverified == (OTHERWISE.replace("current_person", "p"),)
-
-
-MAY_BE_ANOTHER = {
-    "an alias": "{t} AS x WHERE {t}.valid_to IS NULL",
-    "an alias that is its last part": "{t} AS dim_person WHERE {t}.valid_to IS NULL",
-    "named twice": "{t} WHERE {t}.valid_to IS NULL AND {t}.sk IN (SELECT {t}.sk FROM {t})",
-    "the table by the id": "person WHERE {t}.valid_to IS NULL",
-    "another first part": "{t} WHERE oth.lake.dwh.dim_person.valid_to IS NULL",
-    "six parts": "{t} WHERE {t}.valid_to.sub IS NULL",
-    "a table under a part of the name": "{t} JOIN visit AS dwh ON dwh.person_id = {t}.person_id "
-    "WHERE {t}.valid_to IS NULL",
-    "a table with a part as its name": "{t} JOIN dwh ON dwh.k = {t}.sk WHERE {t}.valid_to IS NULL",
-    "a table after APPLY": "{t} CROSS APPLY dwh WHERE {t}.valid_to IS NULL",
-    "a table in brackets after APPLY": "{t} CROSS APPLY (dwh) WHERE {t}.valid_to IS NULL",
-    "a table after APPLY with a part as its name": "{t} CROSS APPLY x.dwh "
-    "WHERE {t}.valid_to IS NULL",
-    "a table after APPLY with the same last part": "{t} CROSS APPLY x.dim_person AS a "
-    "WHERE {t}.valid_to IS NULL",
-    "a column under a part of the name": "{t} JOIN (SELECT visit.person_id AS srv FROM visit) v "
-    "ON v.srv = {t}.person_id WHERE {t}.valid_to IS NULL",
-    "a table with the same last part": "{t} JOIN oth.lake.dwh.dim_person AS o "
-    "ON o.person_id = {t}.person_id WHERE {t}.valid_to IS NULL",
-}
-UNREAD = ((), (_of(OTHERWISE),))
-# of the forms above that do not give (no field, UNREAD, 1): the fields, the lines and the number
-# of the columns that are not resolved
-GIVEN = {
-    "named twice": ((), UNREAD, 4),
-    "a table with a part as its name": ((), ((_of(WITHOUT),), ()), 3),
-    "a table under a part of the name": (("visit.person_id",), ((_of(WITHOUT),), ()), 2),
-    "a column under a part of the name": (("visit.person_id",), ((_of(WITHOUT),), ()), 0),
-    "a table with the same last part": (("person.person_id",), UNREAD, 2),
+# a rule with four parts, and the same rule with none
+IN_FOUR_PARTS = {
+    "one field": (f"{FOUR}.valid_to IS NULL", RULE),
+    "quoted, in capitals": ('"SRV"."LAKE"."DWH"."DIM_PERSON"."VALID_TO" IS NULL', RULE),
+    "with spaces and a comment": ("srv . lake./* x */dwh.dim_person. valid_to IS NULL", RULE),
+    "both fields": (BOTH.format(t=f"{FOUR}."), BOTH.format(t="")),
+    "beside a bare field": (
+        f"{FOUR}.valid_to IS NULL AND valid_from IS NOT NULL",
+        BOTH.format(t=""),
+    ),
+    "in a function": (
+        f"dbo.f({FOUR}.valid_to, 'a.b') IS NULL OR CAST({FOUR}.valid_to AS DATE) > '2026-01-01'",
+        "dbo.f(valid_to, 'a.b') IS NULL OR CAST(valid_to AS DATE) > '2026-01-01'",
+    ),
+    "the field alone": (f"{FOUR}.valid_to", "valid_to"),
+    "named like a word of SQL": (f"{FOUR}.current_date IS NULL", '"current_date" IS NULL'),
 }
 
 
-def test_a_table_that_a_query_only_writes_into_owns_no_field(tmp_path: Path) -> None:
-    layer, model = _four_parts(tmp_path / "m", BY_RULE)
-    query = f"INSERT INTO {FOUR} SELECT person.sk FROM person WHERE {FOUR}.valid_to IS NULL"
-    found = tracing.trace(query, layer, model)
-    assert (found.fields, found.unresolved) == (("person.sk",), 1)
-    assert _of(OTHERWISE) in found.entity_rule_unverified
-
-
-@pytest.mark.parametrize("label", MAY_BE_ANOTHER)
-def test_a_field_with_four_parts_that_may_be_another_stays_unread(
+@pytest.mark.parametrize("label", IN_FOUR_PARTS)
+def test_a_rule_with_all_four_parts_of_its_table_is_read_as_with_none(
     tmp_path: Path, label: str
 ) -> None:
-    layer, model = _four_parts(tmp_path / "m", BY_RULE)
-    query = f"SELECT COUNT(*) FROM {MAY_BE_ANOTHER[label].format(t=FOUR)}"
-    fields, said, unresolved = GIVEN.get(label, ((), UNREAD, 1))
-    found = tracing.trace(query, layer, model)
-    assert (found.fields, found.unresolved) == (fields, unresolved)
-    assert _asked(query, layer, model) == said
+    """Each reference is read as it is written, and gives what it gives with the bare rule."""
+    full, bare = IN_FOUR_PARTS[label]
+    written, expected = _four_parts(tmp_path / "full", full), _four_parts(tmp_path / "bare", bare)
+    if "current_date" not in bare:  # no field of person
+        assert _asked(f"SELECT COUNT(*) FROM person WHERE {bare}", *written) == ((), ())
+    conditions = [
+        *("valid_to IS NULL", "valid_to IS NOT NULL", "sk > 1", "srv > 1", "dim_person > 1"),
+        *(f"{FOUR}.valid_to IS NULL", f"{FOUR}.sk > 1", f"{THREE}.valid_to IS NULL", bare),
+        "person.valid_to IS NULL AND person.valid_from IS NOT NULL",
+        "EXISTS (SELECT person.valid_to FROM person WHERE person.sk = 1)",
+    ]
+    for table in ("person", FOUR, f"{FOUR} AS x", "raw.dim_person"):
+        assert tracing.trace(f"SELECT COUNT(*) FROM {table}", *written).entity_no_rule or (
+            table == "raw.dim_person"
+        )
+        for condition in conditions:
+            query = f"SELECT COUNT(*) FROM {table} WHERE {condition}"
+            assert tracing.trace(query, *written) == tracing.trace(query, *expected), query
 
 
-def test_a_cte_with_a_column_named_like_a_part_leaves_the_field_unread(tmp_path: Path) -> None:
-    layer, model = _four_parts(tmp_path / "m", BY_RULE)
-    rest = f"SELECT COUNT(*) FROM {FOUR} CROSS JOIN c WHERE {FOUR}.valid_to IS NULL"
-    assert _asked(f"WITH c(k) AS (SELECT 1) {rest}", layer, model) == ((), ())
-    selected = ("visit.lake", "(visit.lake)", "visit.a.b.c.lake")
-    named = [f"c AS (SELECT {field} FROM visit)" for field in selected]
-    for cte in ("c(lake) AS (SELECT 1)", *named):
-        assert "person.valid_to" not in tracing.trace(f"WITH {cte} {rest}", layer, model).fields
+def test_a_reference_with_all_four_parts_is_read_as_before(tmp_path: Path) -> None:
+    """Only the rule is read by all four parts: the field of the reference is of no table."""
+    layer, model = _four_parts(tmp_path / "m", f"{FOUR}.{RULE}")
+    for condition in (f"{FOUR}.valid_to IS NULL", f"{FOUR}.sk > 1"):
+        query = f"SELECT COUNT(*) FROM {FOUR} WHERE {condition}"
+        found = tracing.trace(query, layer, model)
+        assert (found.fields, found.unresolved) == ((), 1)
+        assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
 
 
-def test_a_model_that_gives_a_part_another_meaning_leaves_the_field_unread(tmp_path: Path) -> None:
-    query = "SELECT COUNT(*) FROM {t} WHERE {t}.valid_to IS NULL"
-    # ``state`` is a field of person, and the text may be a path in it
-    name = "state.lake.dwh.dim_person"
-    layer, model = _four_parts(tmp_path / "field", BY_RULE, name=name)
-    assert tracing.trace(query.format(t=name), layer, model).fields == ("person.state",)
-    layer, model = _four_parts(tmp_path / "rule", BY_RULE, f"{name}.{RULE}", name)
-    assert _asked("SELECT COUNT(*) FROM person WHERE valid_to IS NULL", layer, model) == UNREAD
-    # another entity has a table with the last part, or the only table with it is another one
-    for entity in ("clinic", "visit"):
-        two = (entity, "raw.dim_person")
-        layer, model = _four_parts(tmp_path / entity, BY_RULE, other=two)
-        assert _asked(query.format(t=FOUR), layer, model)[1]
-        assert tracing.trace(query.format(t=FOUR), layer, model).unresolved == 1
-    layer, model = _four_parts(tmp_path / "raw", BY_RULE, name="raw.dim_person")
-    assert _asked(query.format(t=FOUR), layer, model) == ((), (_of(OTHERWISE),))
-
-
-@pytest.mark.parametrize(
-    "rule",
-    [
-        RULE,
-        f"{RULE} AND valid_from IS NOT NULL",
-        f"({RULE} OR {{t}}.valid_to > CURRENT_DATE)",
-        "{t}.valid_to",
-    ],
-)
-def test_a_rule_may_name_its_table_by_all_four_parts(tmp_path: Path, rule: str) -> None:
-    bare = rule.replace("{t}.", "")
-    expected = _four_parts(tmp_path / "bare", BY_RULE, bare)
-    first = re.compile(r"(?<![.\w])valid_to")
-    upper = '"SRV"."LAKE"."DWH"."DIM_PERSON"."VALID_TO"'
-    for i, field in enumerate([f"{FOUR}.valid_to", upper]):
-        full = _four_parts(tmp_path / str(i), BY_RULE, first.sub(field, bare))
-        reads = [("person", "person."), (FOUR, ""), (FOUR, f"{THREE}."), (FOUR, f"{FOUR}.")]
-        for table, before in reads:
-            for condition in (bare, "valid_to IS NOT NULL", "sk > 1"):
-                where = re.sub(r"\b(valid_\w+|sk)\b", rf"{before}\1", condition)
-                query = f"SELECT COUNT(*) FROM {table} WHERE {where}"
-                assert tracing.trace(query, *full) == tracing.trace(query, *expected), query
-    applied = f"SELECT COUNT(*) FROM person WHERE {bare}"
-    assert _asked(applied, *expected) == ((), ())
+def test_a_column_named_like_a_part_of_the_table_is_no_field_of_the_rule(tmp_path: Path) -> None:
+    query = "SELECT COUNT(*) FROM person WHERE person.srv > 1"
+    layer, model = _four_parts(tmp_path / "m", f"{FOUR}.{RULE}")
+    assert tracing.trace(query, layer, model).unresolved == 1
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
 
 
 @pytest.mark.parametrize(
-    "rule",
+    ("rule", "query"),
     [
-        "oth.lake.dwh.dim_person.valid_to IS NULL",
-        f"{FOUR}.valid_to.x IS NULL",
-        f"{FOUR}.valid_to IS NULL AND {THREE}.valid_from IS NOT NULL",
-        f"{FOUR}.valid_to IS NULL AND person.valid_from IS NOT NULL",
-        f"{FOUR}.valid_from = (SELECT MAX(valid_from) FROM person)",
-        f"{FOUR}.valid_to IS NULL AND {FOUR}.sk IN (SELECT person_id FROM visit)",
+        ("oth.lake.dwh.dim_person.valid_to IS NULL", RULE),
+        (f"{FOUR}.valid_to.x IS NULL", RULE),
+        (f"{FOUR}.valid_to IS NULL AND {FOUR}.meta.x IS NULL", f"{RULE} AND meta.x IS NULL"),
+        (f"{FOUR}.valid_to IS NULL AND (meta).x IS NULL", f"{RULE} AND (meta).x IS NULL"),
+        (f"{FOUR}.valid_to IS NULL AND person.valid_from IS NOT NULL", BOTH.format(t="")),
+        (f"{FOUR}.valid_to IS NULL AND {THREE}.valid_from IS NOT NULL", BOTH.format(t="")),
+        (f"{FOUR}.valid_to IS NULL AND EXISTS (SELECT 1)", f"{RULE} AND EXISTS (SELECT 1)"),
     ],
 )
-def test_a_rule_with_another_name_beside_the_four_parts_stays_unverified(
-    tmp_path: Path, rule: str
+def test_a_rule_with_four_parts_beside_another_form_stays_unverified(
+    tmp_path: Path, rule: str, query: str
 ) -> None:
-    layer, model = _four_parts(tmp_path / "m", BY_RULE, rule)
-    where = rule.replace(f"{FOUR}.", "").replace("oth.lake.dwh.dim_person.", "")
-    query = f"SELECT COUNT(*) FROM person WHERE {where.replace(f'{THREE}.', '')}"
+    layer, model = _four_parts(tmp_path / "m", rule)
+    asked = _asked(f"SELECT COUNT(*) FROM person WHERE {query}", layer, model)
+    assert asked == ((), (_of(OTHERWISE),))
+
+
+def test_a_rule_with_four_parts_that_may_mean_something_else_stays_unverified(
+    tmp_path: Path,
+) -> None:
+    query = "SELECT COUNT(*) FROM person WHERE person.valid_to IS NULL"
+    # ``state`` is a field of person, and the rule may be on a path in it
+    name = "state.lake.dwh.dim_person"
+    layer, model = _four_parts(tmp_path / "field", f"{name}.{RULE}", name=name)
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+    layer, model = _four_parts(tmp_path / "table", f"{FOUR}.{RULE}", clinic="raw.dim_person")
     assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
 
 
-def test_every_field_of_the_table_is_no_field_of_a_rule() -> None:
-    rule = sqlglot.parse_one(f"{FOUR}.* IS NULL")
-    assert four_parts.bare(rule.copy(), FOUR.split(".")) == rule
+def test_every_field_of_the_table_is_no_field_of_the_rule() -> None:
+    for rule in (f"{FOUR}.* IS NULL", f"{FOUR}.{RULE} AND COUNT({FOUR}.*) > 1", f"{FOUR}.{RULE} ("):
+        assert by_role.without_table(rule, FOUR.split(".")) == rule
 
 
 def test_the_rule_of_a_role_with_four_parts_stays_unverified(tmp_path: Path) -> None:
-    layer, model = _four_parts(tmp_path / "m", ROLE_P, f"{FOUR}.{RULE}")
-    found = tracing.trace(
-        f"SELECT COUNT(*) FROM {FOUR} AS p WHERE p.valid_to IS NULL", layer, model
-    )
+    layer, model = _four_parts(tmp_path / "m", f"{FOUR}.{RULE}", NOW | {"role": "p"})
+    query = f"SELECT COUNT(*) FROM {FOUR} AS p WHERE p.valid_to IS NULL"
+    found = tracing.trace(query, layer, model)
+    assert found.fields == ("p.valid_to",)
     assert found.rule_unverified == (OTHERWISE.replace("current_person", "p"),)
 
 
@@ -767,3 +669,112 @@ def test_the_picking_join_is_named_before_the_rule_of_an_entity() -> None:
     )
     assert first is not None and first.detail.endswith(": join")
     assert second is not None and second.detail.endswith(": rule")
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", [*BY_ANOTHER_TABLE, "F8 and C8 no LIMIT"])
+def test_an_order_by_a_field_of_another_table_is_no_condition(
+    tmp_path: Path, name: str, derived: bool
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = _ordered(BY_ANOTHER_TABLE.get(name, NO_LIMIT), "p", derived)
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", BY_ITS_OWN_DATE)
+def test_an_order_by_the_date_of_the_entity_may_be_its_rule(
+    tmp_path: Path, name: str, derived: bool
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = _ordered(BY_ITS_OWN_DATE[name], "p", derived)
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+def test_such_an_order_directly_in_an_exists_is_not_told_apart(tmp_path: Path) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    assert _asked(IN_AN_EXISTS.format(p="p"), layer, model) == ((), (_of(OTHERWISE),))
+
+
+@pytest.mark.parametrize("where", DIRECTLY)
+def test_a_value_ordered_by_another_field_directly_in_an_exists_is_as_before(
+    tmp_path: Path, where: str
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = DIRECTLY[where].format(LAST_DAY).format(p="p")
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+@pytest.mark.parametrize("where", DEEPER)
+def test_a_value_ordered_by_another_field_deeper_in_an_exists_is_no_condition(
+    tmp_path: Path, where: str
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = DEEPER[where].format(LAST_DAY).format(p="p")
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+
+
+# --- the list of the query of an EXISTS (D-088) ---------------------------------------------------
+
+
+def _with_no_role(query: str) -> str:
+    return _of(query.replace("person AS current_person", "person"))
+
+
+@pytest.mark.parametrize("name", WITH_ONE)
+def test_a_plain_list_in_an_exists_is_no_condition(read: tuple[Layer, Model], name: str) -> None:
+    query, with_one = map(_with_no_role, WITH_ONE[name])
+    assert of_rules(query, *read) == {"entity_no_rule": (_of(WITHOUT),)}
+    assert of_rules(with_one, *read) == {"entity_no_rule": (_of(WITHOUT),)}
+
+
+@pytest.mark.parametrize("name", LIST_BESIDE)
+def test_a_plain_list_changes_nothing_beside_a_condition(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    form, items, said = LIST_BESIDE[name]
+    expected = {
+        "applied": {},
+        "missing": {"entity_no_rule": (_of(WITHOUT),)},
+        "other": {"entity_rule_unverified": (_of(OTHERWISE),)},
+    }[said]
+    assert of_rules(_with_no_role(form.format(items)), *read) == expected
+    assert of_rules(_with_no_role(form.format("1")), *read) == expected
+
+
+@pytest.mark.parametrize("name", NOT_PLAIN)
+def test_a_list_that_is_not_plain_stays_unverified(read: tuple[Layer, Model], name: str) -> None:
+    query = _with_no_role(NOT_PLAIN[name])
+    assert of_rules(query, *read) == {"entity_rule_unverified": (_of(OTHERWISE),)}
+
+
+@pytest.mark.parametrize("name", NO_LIST)
+def test_a_query_with_no_field_in_a_list_of_an_exists_is_as_before(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    assert of_rules(_with_no_role(NO_LIST[name]), *read) == {"entity_no_rule": (_of(WITHOUT),)}
+
+
+NEWER = (
+    "NOT EXISTS (SELECT {} FROM person p WHERE p.person_id = person.person_id "
+    "AND p.valid_from > person.valid_from)"
+)
+VISITED = "EXISTS (SELECT {} FROM visit WHERE visit.person_id = person.person_id)"
+
+
+@pytest.mark.parametrize(
+    ("rule", "condition", "told"),
+    [
+        (NEWER.format("p.sk"), NEWER.format("p.sk"), True),
+        (NEWER.format("1"), NEWER.format("*"), False),
+        (f"{RULE} AND sk IN (SELECT 1)", VISITED.format("person.valid_to"), False),
+    ],
+)
+def test_a_layer_whose_rule_holds_a_query_is_read_as_before(
+    tmp_path: Path, rule: str, condition: str, told: bool
+) -> None:
+    """With 1 as the list of the reference each of these would get another answer."""
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    expected = {} if told else {"entity_rule_unverified": (_of(OTHERWISE),)}
+    assert of_rules(f"SELECT COUNT(*) FROM person WHERE {condition}", *_load(root)) == expected

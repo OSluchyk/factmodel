@@ -33,7 +33,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out, roles
-from factmodel.equivalence import by_role, four_parts, in_full
+from factmodel.equivalence import by_role, exists_list, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.comments import uncommented
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
@@ -284,20 +284,6 @@ class _Names:
         written = ".".join(part.name for part in node.parts)
         own = self.physical.get(entity)  # none where the model lacks the entity
         return self.entity_of(node) == entity or (own is not None and _same_table(written, own))
-
-    def only_a_table(self, name: list[str]) -> bool:
-        """Whether no part of the name of a table is that of a field, and at most one entity has a
-        table with the same last part, which then may be this one."""
-        fields = {f for own in self.fields.values() for f in own}
-        described = [p for p in self.physical.values() if p.lower().split(".")[-1] == name[-1]]
-        return not fields & set(name) and (
-            not described or (len(described) == 1 and _same_table(".".join(name), described[0]))
-        )
-
-    def four_parts_of(self, item: LayerEntity) -> list[str] | None:
-        """The name of the table of an item, if it has four parts and can mean only the table."""
-        name = self.physical.get(item.entity, "").lower().split(".")
-        return name if len(name) == four_parts.PARTS and self.only_a_table(name) else None
 
     def column(self, table: str, name: str) -> Column | None:
         entity = self.entities.get(table.lower())
@@ -1503,27 +1489,69 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
     return layer.model_copy(update=update), replace(model, entities=entities)
 
 
+def _without_four_parts(layer: Layer, model: Model) -> Layer:
+    """The layer with each rule of ``ruled_entities`` that names its table by all four parts
+    written without that name. Not where the name may mean something else in the model: another
+    entity has a table with the same last part, or a field is named like one of the parts."""
+    last = Counter(e.physical_name.lower().split(".")[-1] for e in model.entities.values())
+    fields = {f.name.lower() for e in model.entities.values() for f in e.fields}
+    ruled = {item.entity for item in ruled_entities(layer)}
+
+    def bare(item: LayerEntity) -> LayerEntity:
+        entity = model.entities.get(item.entity)
+        if entity is None or item.entity not in ruled:
+            return item
+        table = entity.physical_name.lower().split(".")
+        if last[table[-1]] > 1 or fields & set(table):
+            return item
+        rule = by_role.without_table(item.current_row_rule or "", table)
+        return item.model_copy(update={"current_row_rule": rule})
+
+    return layer.model_copy(update={"entities": [bare(item) for item in layer.entities]})
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
-    does not parse gives ``parsed=False``. A comment is no part of any text it reads."""
-    sql = uncommented(sql)
+    does not parse gives ``parsed=False``. A comment is no part of any text it reads. What it says
+    of a current-row rule or of a join that picks rows is said of the query without the plain
+    lists under its ``EXISTS``, which are no condition (``exists_list``)."""
     layer, model = _without_comments(layer, model)
-    found = _trace(sql, layer, model, ruled_roles(layer))
+    layer = _without_four_parts(layer, model)
+    try:
+        tree = sqlglot.parse_one(uncommented(sql))
+    except Exception:  # SQL sqlglot cannot read; the error text may quote literals
+        tree = None
+    without = None if tree is None else exists_list.without_lists(tree, layer)
+    found = _trace(tree, layer, model, ruled_roles(layer))
+    if without is not None and (ruled_roles(layer) or picked_entities(layer)):
+        judged = _trace(without, layer, model, ruled_roles(layer))
+        found = replace(
+            found,
+            unpicked=judged.unpicked,
+            unverified=judged.unverified,
+            no_rule=judged.no_rule,
+            rule_unverified=judged.rule_unverified,
+        )
     if not (items := ruled_entities(layer)):
         return found
     # read apart, so that what the trace says of the use of the layer stays as it is
     named = by_role.named_by_id(layer, items)
     ruled = [e for e in named.entities if e.entity in {item.entity for item in items}]
-    seen = _trace(sql, named, model, ruled, by_id=True)
+    seen = _trace(without or tree, named, model, ruled, by_id=True)
     return replace(found, entity_no_rule=seen.no_rule, entity_rule_unverified=seen.rule_unverified)
 
 
 def _trace(
-    sql: str, layer: Layer, model: Model, ruled: list[LayerEntity], by_id: bool = False
+    parsed: exp.Expr | None,
+    layer: Layer,
+    model: Model,
+    ruled: list[LayerEntity],
+    by_id: bool = False,
 ) -> Trace:
-    """``trace`` with the items of the layer whose current-row rule is asked about. ``by_id`` says
-    that these have the id of their entity as a role, which the query does not know: a table that
-    may be another one is then not taken for theirs."""
+    """``trace`` of a parsed query, which is None when it does not parse, with the items of the
+    layer whose current-row rule is asked about. ``by_id`` says that these have the id of their
+    entity as a role, which the query does not know: a table that may be another one is then not
+    taken for theirs."""
     written, files = layer, model
     model, layer = roles.view(files, written)
     said = names = _Names.of(files, in_full=by_id)
@@ -1532,15 +1560,13 @@ def _trace(
         nothing, no_rule = _nothing_read(layer, model), _role_not_read(ruled)
         return Trace(parsed=False, unverified=nothing, rule_unverified=no_rule)
 
-    try:
-        tree = sqlglot.parse_one(sql)
-    except Exception:  # SQL sqlglot cannot read; the error text may quote literals
+    if parsed is None:
         return unread()
+    tree = parsed.copy()  # it is changed below, and the caller may ask about it again
     # the model is read case-insensitively, so quoting and case carry no meaning here
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
-    four_parts.shorten(tree, said.only_a_table)
     unnamed: tuple[str, ...] = ()
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
@@ -1669,8 +1695,6 @@ def _trace(
         no_rule, rule_unverified = by_role.rules(
             *(ruled, scopes, conditions, resolver, read_as, said.is_table_of),
             in_doubt=lambda table: by_id and not names.table(table).sure,
-            # the rule of a role stays as the model has it
-            four_parts_of=lambda item: said.four_parts_of(item) if by_id else None,
         )
         hidden = [e for e in ruled if any(t.in_role and t.entity == e.name for t in lost)]
         rule_unverified += tuple(f"{e.name}: {by_role.HIDDEN}" for e in hidden)

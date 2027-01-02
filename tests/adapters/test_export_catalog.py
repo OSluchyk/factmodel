@@ -18,7 +18,8 @@ from factmodel.model.types import Source
 from tests.adapters.helpers import PG_DDL, PG_DSN, needs_pg, neutral, source
 from tests.model.helpers import dump
 
-GENERIC = ["duckdb", "generic", "snowflake", "databricks", "mssql"]
+# mssql, snowflake and trino, which have queries of their own, are in test_export_missing_views.py
+GENERIC = ["duckdb", "generic", "databricks"]
 STANDARD = [*GENERIC, "postgres"]
 CATALOG_COLUMN = {
     "TABLES": "table_catalog",

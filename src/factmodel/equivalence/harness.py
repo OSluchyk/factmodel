@@ -1237,13 +1237,20 @@ def script(
 
 
 def _result_lines(results: Path) -> list[Any]:
-    """The JSON value of each line of the output of the script, blank lines left out. A line
-    that cannot be read, or that names its item or reference by anything but a text, stops the
-    run with the file and the number of the line in it."""
+    """The JSON value of each line of the output of the script, blank lines left out. A file
+    that cannot be opened stops the run with the file. A line that cannot be read, or that
+    names its item or reference by anything but a text, stops it with the file and the number
+    of the line in it."""
+    try:
+        content = results.read_bytes()
+    except OSError as error:
+        why = f" ({error.strerror})" if error.strerror else ""
+        said = results.name or results  # a folder such as "." has no name
+        raise EquivalenceError(f"{said}: the results file cannot be opened{why}") from error
     rows = []
     # split as bytes: a line that is not UTF-8 keeps its number, and a line separator of
     # Unicode inside a text ends no line
-    for number, line in enumerate(results.read_bytes().splitlines(), start=1):
+    for number, line in enumerate(content.splitlines(), start=1):
         if not line.strip():
             continue
         where = f"{results.name}: line {number}"

@@ -146,6 +146,9 @@ def refused(key: str, value: Any) -> str | None:
 def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
     try:
         text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        reason = f" ({error.strerror})" if error.strerror else ""
+        raise IntakeError(f"{path}: the results file cannot be opened{reason}") from error
     except UnicodeDecodeError as error:
         raise IntakeError(f"{path}: not UTF-8 text, so not a results file") from error
     # read_text turns CR LF and CR into a line feed. str.splitlines would also end a line at

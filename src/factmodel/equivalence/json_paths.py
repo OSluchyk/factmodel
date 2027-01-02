@@ -405,42 +405,41 @@ def _type(node: exp.Expr) -> exp.DType:
     return found.this if isinstance(found, exp.DataType) else exp.DType.UNKNOWN
 
 
-# An index that only the engine can place writes its value two or three times, and so each index in
-# that value. This is how many parts the value may have.
+# An index that only the engine can place writes its value twice, and so each index in that value.
+# This is how many parts the value may have.
 _MOST_PARTS = 10_000
 
 
 def _plus(index: exp.Expr, more: exp.Expr) -> exp.Expr:
-    simple = isinstance(index, exp.Column | exp.Literal | exp.Cast)
+    simple = isinstance(index, exp.Column | exp.Literal | exp.TryCast | exp.Cast)
     return exp.Add(this=index if simple else exp.paren(index), expression=more)
 
 
 def _placed_by_engine(node: exp.Bracket, index: exp.Expr, kind: exp.DType) -> None:
     """Leaves it to DuckDB whether the index counts from one, by the type of the value."""
     name = exp.Anonymous(this="TYPEOF", expressions=[node.this.copy()])
-    counts_from_one = exp.Anonymous(
-        this="REGEXP_MATCHES", expressions=[name, exp.Literal.string(r"(\]|^VARCHAR)$")]
+    as_it_is = exp.Anonymous(
+        this="REGEXP_MATCHES", expressions=[name, exp.Literal.string(r"^(JSON|MAP\(.*\))$")]
     )
-    node.set("offset", 1)
     if kind in exp.DataType.NUMERIC_TYPES:
-        more = exp.case().when(counts_from_one, "1").else_("0")
-        node.set("expressions", [_plus(index, more)])
-        return
-    # the index can be a key, which takes no number
-    from_one = node.copy()
-    number = exp.TryCast(this=index.copy(), to=exp.DataType.build("BIGINT"))
-    from_one.set("expressions", [_plus(number, exp.Literal.number(1))])
-    place = exp.Placeholder()
-    node.replace(place)
-    place.replace(exp.paren(exp.case().when(counts_from_one, from_one).else_(node, copy=False)))
+        index = _plus(index, exp.case().when(as_it_is, "0").else_("1"))
+    else:
+        # it can be a key of a map, so it keeps its type, also where it is a number that moves
+        text = exp.cast(index.copy(), exp.DType.VARCHAR)
+        number = exp.TryCast(this=text, to=exp.DataType.build("BIGINT"))
+        text = exp.cast(_plus(number, exp.Literal.number(1)), exp.DType.VARCHAR)
+        moved = exp.Anonymous(this="CAST_TO_TYPE", expressions=[text, index.copy()])
+        index = exp.case().when(as_it_is, index).else_(moved)
+    node.set("expressions", [index])
+    node.set("offset", 1)
 
 
 def _count_from_zero(tree: exp.Expr, calls: list[exp.Expr], values: Values) -> None:
     """An index counts from zero in the neutral SQL. In DuckDB it does in a JSON value, and from
-    one in a list or a text. sqlglot adds one only where it knows a whole number, so not for a
-    column, and also in a JSON value. Done here for what may come from a call, and for what stands
-    inside one. Where the query does not say what the value is, DuckDB is asked for its type.
-    A slice is left as it is."""
+    one in a list, a text or a row. The key of a map is no such index. sqlglot adds one only where
+    it knows a whole number, so not for a column, and also in a JSON value. Done here for what may
+    come from a call, and for what stands inside one. Where the query does not say what the value
+    is, DuckDB is asked for its type. A slice is left as it is."""
     inside = {id(node) for call in calls for node in call.find_all(exp.Bracket)}
     found = []
     for node in tree.find_all(exp.Bracket):

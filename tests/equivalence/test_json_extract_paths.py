@@ -350,6 +350,9 @@ def test_what_reads_the_value_of_a_call(text: str) -> None:
 TABLES = """
 CREATE TABLE t AS SELECT 1 AS i, 0 AS z, 'k' AS k, 9 AS d;
 CREATE TABLE has_x AS SELECT '[7, 8]'::JSON AS x, 1 AS i;
+CREATE TYPE word AS ENUM ('ab', 'cd');
+CREATE TABLE keyed AS SELECT 'k' AS k, DATE '2024-01-01' AS d, MAP(['k'], ['[5, 6]'::JSON]) AS by_k,
+MAP([DATE '2024-01-01'], ['[5, 6]'::JSON]) AS by_d, 'cd'::word AS e, 1 AS i, [3, 4] AS l;
 """
 X = "(SELECT *, V AS x FROM t) AS q"
 OVER_TABLE = {
@@ -395,6 +398,31 @@ OVER_TABLE = {
     "SELECT COALESCE(V[1], TO_JSON(V))[i] FROM t": "8",
     "SELECT SPLIT(CONCAT(V[0]::VARCHAR, ',b'), ',')[i] FROM t": "b",
     "SELECT CAST(V[0] AS VARCHAR)[z] FROM t": "2",
+    "SELECT ROW(V[0], 'b')[1]": "b",
+    "SELECT (CASE WHEN V[0] = '2' THEN e END)[1] FROM keyed": "d",
+    # a key keeps its type
+    "SELECT JSON_EXTRACT(by_k[k], '$[1]', '$[0]')[0] FROM keyed": "6",
+    "SELECT JSON_EXTRACT(by_d[d], '$[1]', '$[0]')[i] FROM keyed": "5",
+    "SELECT JSON_EXTRACT(by_d[DATE '2024-01-01'], '$[1]', '$[0]')[0] FROM keyed": "6",
+    "SELECT MAP_FROM_ENTRIES([(k, V[0])])[k] FROM keyed": "2",
+    # a column that a join gives once, or not at all
+    "WITH a AS (SELECT 1 AS k, 1 AS i), b AS (SELECT 1 AS k, V AS x), "
+    "q(k, i, y) AS (SELECT * FROM a JOIN b USING (k)) SELECT y[i] FROM q": "[7,8]",
+    "WITH a AS (SELECT 1 AS k, 1 AS i), b AS (SELECT 1 AS k, V AS x), "
+    "q(k, i, y) AS (SELECT * FROM a NATURAL JOIN b) SELECT y[i] FROM q": "[7,8]",
+    "SELECT x[i] FROM (SELECT 1 AS k) AS a SEMI JOIN (SELECT 1 AS k, 'n' AS x) AS b USING (k) "
+    "JOIN (SELECT 1 AS k, V AS x, 1 AS i) AS c USING (k)": "[7,8]",
+    "SELECT x[i] FROM (SELECT * FROM ((VALUES (1, V)) AS a(i, x) JOIN t AS b USING (i)))": "[7,8]",
+    # a branch of a UNION that is not known
+    "SELECT x[i] FROM (SELECT i, V AS x FROM t WHERE FALSE UNION ALL BY NAME "
+    "SELECT * FROM has_x)": "8",
+    # a name for a part of the columns, and one that is there twice
+    "SELECT y[i] FROM (SELECT *, V AS y FROM t) AS q(i, k)": "[7,8]",
+    "SELECT x[i] FROM (WITH p(i, x) AS (SELECT 1) SELECT *, V AS x FROM p)": "[7,8]",
+    "SELECT w FROM (SELECT * RENAME (x AS y), y[i] AS w FROM (SELECT V AS x, 1 AS i))": "[7,8]",
+    "SELECT [e[1] FOR e IN [V[1]]][0]": "8",
+    "SELECT [e[i] FOR e IN [V]][0] FROM t": "[7,8]",
+    "SELECT (SELECT MAX(l[1]) FROM keyed) FROM (SELECT MAP([1], [V]) AS l) AS q": "4",
 }
 
 

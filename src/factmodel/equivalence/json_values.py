@@ -29,6 +29,7 @@ Origin = tuple[exp.Expr, bool]
 Output = tuple[str, list[Origin]]
 # the name of the output for columns that are not known, with what they can stand for
 REST = "*"
+UNKNOWN: Origin = (exp.Placeholder(), False)
 
 _SAME = (
     exp.Paren | exp.Max | exp.Min | exp.AnyValue | exp.First | exp.Last | exp.FirstValue
@@ -48,26 +49,46 @@ def _column_names(source: exp.Expr) -> list[str]:
     return [c.name.lower() for c in alias.columns] if isinstance(alias, exp.TableAlias) else []
 
 
-def _flat(source: exp.Expr) -> Iterator[exp.Expr]:
-    """A source and what is joined to it in parentheses."""
+Source = tuple[exp.Expr, exp.Join | None]
+
+
+def _flat(source: exp.Expr, join: exp.Join | None = None) -> Iterator[Source]:
+    """A source and what is joined to it in parentheses, each with its join."""
     if (
         isinstance(source, exp.Subquery)
         and not isinstance(source.this, exp.Select | exp.SetOperation)
         and not source.alias
     ):
-        yield from _flat(source.this)
+        for place, (one, inner) in enumerate(_flat(source.this)):
+            yield one, inner if place else join
     else:
-        yield source
-    for join in source.args.get("joins") or []:
-        yield from _flat(join.this)
+        yield source, join
+    yield from _joined(source)
 
 
-def _sources(query: exp.Expr) -> list[exp.Expr]:
+def _joined(holder: exp.Expr) -> Iterator[Source]:
+    for join in holder.args.get("joins") or []:
+        if join.kind not in ("SEMI", "ANTI"):  # these give no column
+            yield from _flat(join.this, join)
+
+
+def _sources(query: exp.Expr) -> list[Source]:
     first = query.args.get("from_")
-    joined = [*(query.args.get("joins") or []), *(query.args.get("laterals") or [])]
-    found = [first.this] if first else []
-    found += [one.this if isinstance(one, exp.Join) else one for one in joined]
-    return [one for source in found for one in _flat(source)]
+    found = list(_flat(first.this)) if first else []
+    return [*found, *_joined(query), *((one, None) for one in query.args.get("laterals") or [])]
+
+
+def _merged(left: list[Output], right: list[Output], join: exp.Join | None) -> list[Output]:
+    """The columns of a join. One that both sides are joined by is there once, on the left."""
+    both = {name.name.lower() for name in (join.args.get("using") or [] if join else [])}
+    if join is not None and join.method == "NATURAL":
+        names = dict(left).keys() & dict(right).keys()
+        if REST in dict(left) or REST in dict(right):  # so is a column that is not known
+            return [(REST, _all(left + right)), *left, *right]
+        both = set(names)
+    once = {name: origins for name, origins in right if name in both}
+    left = [(name, _once(found + once.get(name, []))) for name, found in left]
+    return left + [one for one in right if one[0] not in both]
 
 
 def _once(origins: Iterable[Origin]) -> list[Origin]:
@@ -80,10 +101,10 @@ def _all(columns: list[Output]) -> list[Origin]:
 
 def _named(names: list[str], columns: list[Output]) -> list[Output]:
     """The columns under the names that an alias gives them, in order."""
+    if _known(columns) == len(columns):
+        names = names[: len(columns)]  # DuckDB takes more names than there are columns
     found = [(name, _at(columns, place)) for place, name in enumerate(names)]
-    return found + [
-        one for place, one in enumerate(columns) if place >= len(names) or one[0] == REST
-    ]
+    return found + columns[min(len(names), _known(columns)) :]
 
 
 def _known(columns: list[Output]) -> int:
@@ -132,10 +153,10 @@ class Values:
             branches.append(branches[-1].this)
         for one in reversed(branches[1:]):  # a long UNION is as deep as it is long
             if id(one) not in self._outputs and isinstance(one, exp.SetOperation):
-                self._outputs[id(one)] = [(REST, [])]
+                self._outputs[id(one)] = [(REST, [UNKNOWN])]
                 self._outputs[id(one)] = self._outputs_of(one)
         if id(query) not in self._outputs:
-            self._outputs[id(query)] = [(REST, [])]  # a query that reads itself
+            self._outputs[id(query)] = [(REST, [UNKNOWN])]  # a query that reads itself
             self._outputs[id(query)] = self._outputs_of(query)
         return self._outputs[id(query)]
 
@@ -171,22 +192,24 @@ class Values:
         out = {c.name.lower() for c in star.args.get("except_") or []}
         new = {c.alias.lower(): c.this for c in star.args.get("replace") or []}
         renamed = {c.this.name.lower(): c.alias.lower() for c in star.args.get("rename") or []}
-        sources = [s for s in _sources(query) if table in ("", s.alias_or_name.lower())]
+        sources = [s for s in _sources(query) if table in ("", s[0].alias_or_name.lower())]
         if not sources:  # the fields of a struct
             return [(REST, self._everything(query))]
+        held: list[Output] = []
+        for source, join in sources:
+            held = _merged(held, self._columns(source), None if table else join)
         found: list[Output] = []
-        for source in sources:
-            for name, origins in self._columns(source):
-                if name == REST:
-                    found += [(one, [(value, False)]) for one, value in new.items()]
-                    found.append((REST, origins))
-                elif name not in out:
-                    given = [(new[name], False)] if name in new else origins
-                    found.append((renamed.get(name, name), given))
+        for name, origins in held:
+            if name == REST:
+                more = [(one, [(value, False)]) for one, value in new.items()]
+                found += [(REST, _once(origins + _all(more))), *more]
+            elif name not in out:
+                given = [(new[name], False)] if name in new else origins
+                found.append((renamed.get(name, name), given))
         return found
 
     def _everything(self, query: exp.Expr) -> list[Origin]:
-        return [one for source in _sources(query) for one in _all(self._columns(source))]
+        return [one for source, _ in _sources(query) for one in _all(self._columns(source))]
 
     def _columns(self, source: exp.Expr) -> list[Output]:
         """The columns of a source of a query."""
@@ -203,7 +226,9 @@ class Values:
             inner = source.this
             held = inner if isinstance(inner, exp.Query) else None
             if isinstance(inner, exp.Subquery | exp.Table | exp.Unnest | exp.Values):
-                columns = [one for part in _flat(inner) for one in self._columns(part)]
+                columns = []
+                for part, join in _flat(inner):
+                    columns = _merged(columns, self._columns(part), join)
             else:
                 columns = self.outputs(held) if held else [(REST, [(inner, False)])]
         elif isinstance(source, exp.Table):
@@ -218,6 +243,8 @@ class Values:
 
     def _with(self, table: exp.Expr) -> list[Output]:
         """The columns of a table, known where a WITH around it defines it."""
+        if isinstance(table.this, exp.Values | exp.Unnest):
+            return self._columns(table.this)
         if isinstance(table.this, exp.Func):
             return [(REST, [(table.this, False)])]
         below: exp.Expr = table
@@ -233,7 +260,7 @@ class Values:
                 if one.alias.lower() == table.name.lower():
                     return _named(_column_names(one), self.outputs(one.this))
             below = holder
-        return [(REST, [])]
+        return [(REST, [UNKNOWN])]
 
     def origins(self, column: exp.Expr) -> tuple[list[Origin], bool]:
         """The expressions that a column can stand for, and whether these are all of them."""
@@ -256,6 +283,10 @@ class Values:
                     call = holder.parent
                     values = call.iter_expressions() if call else ()
                     return [(one, True) for one in values if one is not holder], False
+            elif isinstance(holder, exp.Comprehension):
+                names = [holder.expression, holder.args.get("position")]
+                if below.arg_key != "iterator" and parts[0] in {n.name.lower() for n in names if n}:
+                    return [(holder.args["iterator"], True)], len(parts) == 1
             elif isinstance(holder, exp.SetOperation):
                 if below.arg_key not in ("this", "expression", "with_"):
                     more, sure = _of_name(self.outputs(holder), parts[-1])
@@ -264,8 +295,9 @@ class Values:
             found += more or []
             if more is not None and sure:
                 return found, len(found) == len(more)
+            if below.arg_key != "joins":  # what is joined to a source sees it
+                passed.add(id(holder))
             below = holder
-            passed.add(id(holder))
         return found, False
 
     def _in(
@@ -273,7 +305,7 @@ class Values:
     ) -> tuple[list[Origin] | None, bool]:
         """What a name can stand for in one query. None when nothing there has the name."""
         found: list[Origin] = []
-        seen = _sources(query)
+        seen = [source for source, _ in _sources(query)]
         if below.arg_key in _FROM:  # a source sees the ones before it
             seen = list(takewhile(lambda one: id(one) not in passed, seen))
         sources = [(one.alias_or_name.lower(), self._columns(one)) for one in seen]
@@ -293,6 +325,18 @@ class Values:
             for one in (query.expressions if below.arg_key not in _FROM else [])
             if one is not below and isinstance(one, exp.Alias) and one.alias.lower() == parts[0]
         ]
+        # a name that a star gives with RENAME is read like an alias
+        before = [
+            change.this.name.lower()
+            for one in (query.expressions if below.arg_key not in _FROM else [])
+            if one is not below and one.is_star
+            for change in (one.this if isinstance(one, exp.Column) else one).args.get("rename")
+            or []
+            if change.alias.lower() == parts[0]
+        ]
+        for one in before[:1]:
+            for _, columns in sources:
+                given += _of_name(columns, one)[0] or []
         for _, columns in sources:
             held, sure = _of_name(columns, parts[0])
             if held is not None and sure:
@@ -302,7 +346,7 @@ class Values:
             if held is not None:
                 found, hidden = found + held, True
         if given:
-            more, sure = self._field(given[:1], parts[1:], True)
+            more, sure = self._field(given, parts[1:], True)
             return found + more, sure and not hidden
         return (found, False) if hidden else (None, True)
 
@@ -372,14 +416,12 @@ class Values:
 
     def _from(self, origins: list[Origin], sure: bool) -> Kind | None:
         kinds = []
-        for origin, item in origins:
+        for origin, item in origins if sure else []:
             kind = self.kind(origin)
             if item:
                 kind = kind.item if kind and kind.name == LIST else None
             kinds.append(kind)
-        agreed = self._agreed(kinds)
-        # a key moves nothing, so a map stays one beside a column that is not known
-        return agreed if sure or (agreed and agreed.name == MAP) else None
+        return self._agreed(kinds)
 
     def _kind_of(self, node: exp.Expr) -> Kind | None:
         if self._call(node):

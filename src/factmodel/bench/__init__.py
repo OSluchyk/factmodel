@@ -24,6 +24,7 @@ from factmodel import lookup, repo
 from factmodel.equivalence import compare, harness
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
+from factmodel.equivalence.comments import uncommented
 from factmodel.equivalence.corpus import CorpusItem
 from factmodel.model.loader import Model
 
@@ -150,7 +151,7 @@ def contexts(root: Path, model: Model, layer_id: str, source_id: str) -> dict[st
 def columns(reference: str) -> list[str]:
     """The output columns of the reference, so that the question can name them: the comparison
     is by position, and a right answer with its columns in another order would fail."""
-    tree = sqlglot.parse_one(reference)
+    tree = sqlglot.parse_one(uncommented(reference))
     return [c.alias_or_name for c in tree.selects] if isinstance(tree, exp.Query) else []
 
 

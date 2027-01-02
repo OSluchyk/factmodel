@@ -28,6 +28,15 @@ ROWS = [
     "(3, 'truex', '^a', 'b'), (4, 'xtruey', 'a', 'b'), (5, 'abc', 'a', 'bc'), (6, 'n', 'c', 'x$'), "
     "(7, 'n', 'q', 'q$')",
 ]
+# one pair of rows each: the s of the item, and c, p and q of the target
+ONE_PAIR = {
+    "abc": ("abc", "n", "a", "b"),
+    "digits": ("11", "n", "a", "b"),
+    "split": ("abc", "n", "(a", ")"),
+    "xtruey": ("abc", "xtruey", "a", "b"),
+    "x1true": ("abc", "x1true", "a", "b"),
+    "xtruetrue": ("abc", "xtruetrue", "a", "b"),
+}
 FAILED = "failed"
 ID = "item.id = target.id AND "
 CALL = "REGEXP_LIKE(item.s, target.p)"
@@ -80,13 +89,28 @@ CONTROLS: dict[str, tuple[str, Counts]] = {
 }
 JOINS = {**CORRECTED, **CONTROLS}
 
-Count = Callable[[Probe], dict[str, Any] | str]
+Count = Callable[..., dict[str, Any] | str]
 
 
-def _count(engine: str, url: str) -> Count:
-    def count(probe: Probe) -> dict[str, Any] | str:
+def _statements(schema: str, data: str) -> list[str]:
+    if data == "seven":
+        return [f"CREATE SCHEMA {schema}", *(row.format(f"{schema}.") for row in ROWS)]
+    s, c, p, q = ONE_PAIR[data]
+    return [
+        f"CREATE SCHEMA {schema}",
+        *(row.format(f"{schema}.") for row in ROWS[:2]),
+        f"INSERT INTO {schema}.item VALUES (1, '{s}', 'b', 'c$')",
+        f"INSERT INTO {schema}.target VALUES (1, '{c}', '{p}', '{q}')",
+    ]
+
+
+def _count(engine: str, url: str, prefix: str) -> Count:
+    def count(probe: Probe, data: str = "seven") -> dict[str, Any] | str:
+        # the probe names its tables without a schema, so its text is the same in each run
         sql = render(probe, engine)
         assert sql is not None
+        for table in ("item", "target"):
+            sql = sql.replace(f'"{table}" AS', f'"{prefix}{data}"."{table}" AS')
         (row,) = measure(url, [(probe.id, sql)])
         return dict(row["measurement"]) if "measurement" in row else FAILED
 
@@ -99,9 +123,10 @@ def on_duckdb(tmp_path_factory: pytest.TempPathFactory) -> Count:
 
     path = tmp_path_factory.mktemp("regexp") / "x.duckdb"
     with duckdb.connect(str(path)) as conn:
-        for statement in ROWS:
-            conn.execute(statement.format(""))
-    return _count("duckdb", f"duckdb:///{path}")
+        for data in ("seven", *ONE_PAIR):
+            for statement in _statements(f"f_{data}", data):
+                conn.execute(statement)
+    return _count("duckdb", f"duckdb:///{path}", "f_")
 
 
 @pytest.fixture(scope="module")
@@ -110,26 +135,17 @@ def on_postgres() -> Iterator[Count]:
         pytest.skip("needs FACT_PG_DSN")
     import psycopg
 
-    schema = f"f_{uuid.uuid4().hex[:8]}"
+    prefix = f"f_{uuid.uuid4().hex[:8]}_"
     url = PG_DSN.replace("postgresql://", "postgresql+psycopg://", 1)
     with psycopg.connect(PG_DSN, autocommit=True) as conn:
-        conn.execute(f"CREATE SCHEMA {schema}".encode())
         try:
-            for statement in ROWS:
-                conn.execute(statement.format(f"{schema}.").encode())
-
-            def count(probe: Probe) -> dict[str, Any] | str:
-                # the probe names its tables without a schema, so its text is the same in each run
-                sql = render(probe, "postgres")
-                assert sql is not None
-                for table in ("item", "target"):
-                    sql = sql.replace(f'"{table}" AS', f'"{schema}"."{table}" AS')
-                (row,) = measure(url, [(probe.id, sql)])
-                return dict(row["measurement"]) if "measurement" in row else FAILED
-
-            yield count
+            for data in ("seven", *ONE_PAIR):
+                for statement in _statements(prefix + data, data):
+                    conn.execute(statement.encode())
+            yield _count("postgres", url, prefix)
         finally:
-            conn.execute(f"DROP SCHEMA {schema} CASCADE".encode())
+            for data in ("seven", *ONE_PAIR):
+                conn.execute(f"DROP SCHEMA IF EXISTS {prefix}{data} CASCADE".encode())
 
 
 def _entity(eid: str, columns: str, **more: Any) -> Entity:
@@ -190,17 +206,96 @@ def test_a_join_whose_neutral_reading_has_no_value_fails(
     assert (on_postgres(probe), on_duckdb(probe)) == (FAILED, FAILED)
 
 
-def test_a_second_call_that_begins_a_text_join_of_its_own(
-    on_postgres: Count, on_duckdb: Count
+OTHER = "REGEXP_LIKE(item.s, target.q)"
+NESTED = "REGEXP_LIKE(item.s, CONCAT('^', target.id || item.id))"
+FLAT = "REGEXP_LIKE(item.s, '^' || target.id || item.id)"
+TWO_CALLS = f"{CALL} || CONCAT({OTHER}, 'y') = 'truetruey'"
+NO_PAIR, PAIR = ((1, 1, 1, 1), (0, 0, 0)), ((1, 0, 0, 1), (1, 1, 0))
+NONE_OF_SEVEN, ALL_OF_SEVEN = ((7, 7, 7, 7), (0, 0, 0)), ((7, 0, 0, 7), (1, 7, 0))
+FOUR_OF_SEVEN = ((7, 3, 3, 7), (1, 4, 0))
+JOINED = "REGEXP_LIKE(item.s, target.p || target.q) IS NOT NULL"
+# id, join, rows, the counts of join_match and fan_out, whether PostgreSQL refuses the join
+GROUPED = [
+    ("N1", NESTED, "seven", NONE_OF_SEVEN, True),
+    ("N1", NESTED, "digits", PAIR, True),
+    ("flat", FLAT, "seven", NONE_OF_SEVEN, False),
+    ("flat", FLAT, "abc", NO_PAIR, False),
+    ("flat", FLAT, "digits", PAIR, False),
+    ("N2", f"CONCAT('x', target.id || {CALL}) = target.c", "seven", NONE_OF_SEVEN, True),
+    ("N2", f"CONCAT('x', target.id || {CALL}) = target.c", "x1true", PAIR, True),
+    ("N3", f"CONCAT('x', ({CALL}) || {OTHER}) = target.c", "xtruetrue", PAIR, True),
+    ("N4", f"CONCAT('x', {CALL} || {OTHER}) = target.c", "xtruetrue", PAIR, True),
+    ("N5", TWO_CALLS, "seven", FOUR_OF_SEVEN, False),
+    ("N6", f"{CALL} || CONCAT(({OTHER}), 'y') = 'truetruey'", "seven", FOUR_OF_SEVEN, False),
+    (
+        "nested in the subject",
+        "REGEXP_LIKE(CONCAT('^', target.id || item.id), '1' || '1')",
+        "digits",
+        PAIR,
+        True,
+    ),
+    (
+        "nested in a function",
+        "REGEXP_LIKE(item.s, LOWER(CONCAT('^', target.id || item.id)) || '')",
+        "digits",
+        PAIR,
+        True,
+    ),
+    (
+        "nested beside a function",
+        f"CONCAT(LOWER('' || {CALL}), target.id || item.id) = 'true11'",
+        "abc",
+        PAIR,
+        True,
+    ),
+    ("null", JOINED, "seven", ALL_OF_SEVEN, False),
+    ("null", JOINED, "abc", PAIR, False),
+    ("null", JOINED, "split", PAIR, False),
+    ("prefix", "REGEXP_LIKE(item.s, '^' || target.p) IS NOT NULL", "seven", ALL_OF_SEVEN, False),
+    ("G3", f"'x' || {CALL} || 'y' = target.c", "abc", NO_PAIR, False),
+    ("G3", f"'x' || {CALL} || 'y' = target.c", "xtruey", PAIR, False),
+]
+
+
+@pytest.mark.parametrize("stored", ["postgres", "duckdb"])
+@pytest.mark.parametrize(
+    ("join", "data", "counts", "refused"),
+    [pytest.param(*case[1:], id=f"{case[0]}-{case[2]}") for case in GROUPED],
+)
+def test_each_operand_stays_one(
+    on_postgres: Count,
+    on_duckdb: Count,
+    join: str,
+    data: str,
+    counts: tuple[tuple[int, ...], tuple[int, ...]],
+    refused: bool,
+    stored: str,
 ) -> None:
-    """PostgreSQL joins no two truth values, so the inner join needs parentheses too. The text
-    stored for DuckDB, which needs none and stays as it was, has lost the inner join: PostgreSQL
-    refuses it, and does not count other rows than DuckDB."""
-    join = f"{ID}{CALL} || CONCAT(REGEXP_LIKE(item.s, target.q), 'y') = 'truetruey'"
-    right = _named((7, 3, 3, 7))
-    assert on_postgres(_probe(join, "postgres")) == right
-    assert on_duckdb(_probe(join, "duckdb")) == right
-    assert on_postgres(_probe(join, "duckdb")) == FAILED
+    """PostgreSQL has no value for ``||`` between two numbers or two truth values. It refuses such
+    an operand, and does not join its parts to the text before it one by one."""
+    match, fan = (_probe(ID + join, stored, kind) for kind in ("join_match", "fan_out"))
+    names = ("max_fan_out", "rows_read", "repeated_rows")
+    want = [_named(counts[0]), dict(zip(names, counts[1], strict=True))]
+    assert [on_duckdb(match, data), on_duckdb(fan, data)] == want
+    found = [on_postgres(match, data), on_postgres(fan, data)]
+    assert found == ([FAILED, FAILED] if refused else want)
+
+
+@pytest.mark.parametrize("stored", ["postgres", "duckdb"])
+@pytest.mark.parametrize("kind", ["join_match", "fan_out"])
+def test_a_nested_and_a_flat_join_are_two_probes(kind: str, stored: str) -> None:
+    nested, flat = (_probe(ID + join, stored, kind) for join in (NESTED, FLAT))
+    assert nested.sql != flat.sql
+    assert fingerprint(nested) != fingerprint(flat)
+
+
+def test_the_text_stored_for_duckdb_changes_only_at_a_lost_boundary() -> None:
+    flat = _probe(ID + FLAT, "duckdb")
+    assert """REGEXP_MATCHES("s"."s", '^' || "t"."id" || "s"."id")""" in flat.sql
+    digest = "ead19dcd"
+    assert fingerprint(flat).startswith(f"sha256:{digest}")
+    beside = _probe(f"{ID}{CALL} AND CONCAT('^', target.id || item.id) <> target.c", "duckdb")
+    assert """'^' || "t"."id" || "s"."id" <> "t"."c\"""" in beside.sql
 
 
 @pytest.mark.parametrize(
@@ -213,36 +308,6 @@ def test_a_second_call_that_begins_a_text_join_of_its_own(
 )
 def test_two_meanings_have_two_fingerprints(one: str, other: str) -> None:
     assert fingerprint(_probe(one, "postgres")) != fingerprint(_probe(other, "postgres"))
-
-
-@pytest.mark.parametrize(
-    ("join", "explicit"),
-    [
-        (
-            "REGEXP_LIKE(item.s, CONCAT('^', target.id || item.id))",
-            "REGEXP_LIKE(item.s, (CONCAT('^', (target.id || item.id))))",
-        ),
-        (
-            f"CONCAT('x', target.id || {CALL}) = target.c",
-            f"CONCAT('x', (target.id || ({CALL}))) = target.c",
-        ),
-        (
-            f"CONCAT('x', ({CALL}) || REGEXP_LIKE(item.s, target.q)) = target.c",
-            f"CONCAT('x', (({CALL}) || (REGEXP_LIKE(item.s, target.q)))) = target.c",
-        ),
-        (
-            "REGEXP_LIKE(CONCAT('^', target.id || item.id), target.p || target.q)",
-            "REGEXP_LIKE(CONCAT('^', (target.id || item.id)), (target.p || target.q))",
-        ),
-    ],
-    ids=["two numbers in a pattern", "a number and a call", "two calls", "in the subject"],
-)
-def test_an_inner_text_join_stays_one_operand(on_postgres: Count, join: str, explicit: str) -> None:
-    """The inner join has no value on PostgreSQL, and has one when its operands are joined to the
-    text before it one by one."""
-    probe = _probe(ID + join, "postgres")
-    assert probe.sql == _probe(ID + explicit, "postgres").sql
-    assert on_postgres(probe) == FAILED
 
 
 def test_a_probe_stored_for_sqlite_keeps_its_order(on_postgres: Count) -> None:
@@ -308,31 +373,15 @@ def test_a_current_row_rule_of_postgres_keeps_its_text() -> None:
     assert """("s" ~ "a" || "b") = 'trueb'""" in sql.replace('"item".', "")
 
 
-def _set_layer(root: Path, place: str, match: str) -> None:
-    """Put the condition in the measure of the layer or in the concept that suppresses a row."""
-    path = root / rollups.measured.LAYER
-    text = path.read_text(encoding="utf-8")
-    if place == "measure":
-        value = f'"CASE WHEN {match} THEN employment END"'
-        text = text.replace("expression: employment.employment", f"expression: {value}")
-    elif place == "suppressed predicate":
-        concept = f'- id: hidden\n  meaning: A hidden row.\n  predicate: "{match}"\nmeasures:\n'
-        text = text.replace("measures:\n", concept)
-        text = text.replace("field: area_code}", "field: area_code, suppressed: hidden}")
-    path.write_text(text, encoding="utf-8")
+@pytest.mark.parametrize("dialect", ["snowflake", "bigquery"])
+def test_a_probe_stored_in_another_dialect_keeps_its_text_for_postgres(dialect: str) -> None:
+    sql = render(_probe(f"{ID}REGEXP_LIKE(item.s, target.p || target.q)", dialect), "postgres")
+    assert sql is not None and """"s"."s" ~ "t"."p" || "t"."q\"""" in sql
 
 
-@pytest.mark.parametrize("place", ["hierarchy", "measure", "suppressed predicate"])
-def test_a_rollup_gets_the_same_parentheses(tmp_path: Path, place: str) -> None:
-    """Its texts are neutral too: each is written as if the author gave the parentheses."""
-    texts = []
-    for name, pattern in (("plain", "'^' || {0}"), ("explicit", "('^' || {0})")):
-        joined = pattern.format(rollups.PARENT)
-        match = f"REGEXP_LIKE({rollups.CHILD}, {joined}) AND " if place == "hierarchy" else ""
-        (tmp_path / name).mkdir()
-        root = rollups._with_rollup(tmp_path / name, rollups.IN_AREA, match + rollups.PREFIX)
-        _set_layer(root, place, f"REGEXP_LIKE(area_code, {pattern.format('area_code')})")
-        rollups._generate(root)
-        texts.append(rollups._probe_file(root, rollups.IN_AREA).read_text(encoding="utf-8"))
-    assert "~ ('^' ||" in " ".join(texts[0].split())
-    assert texts[0] == texts[1]
+def test_a_rollup_of_a_postgres_source_keeps_its_text(tmp_path: Path) -> None:
+    join = f"REGEXP_LIKE({rollups.CHILD}, '^' || {rollups.PARENT}) AND {rollups.PREFIX}"
+    root = rollups._with_rollup(tmp_path, rollups.IN_AREA, join)
+    rollups._generate(root)
+    text = rollups._probe_file(root, rollups.IN_AREA).read_text(encoding="utf-8")
+    assert "~ '^' ||" in " ".join(text.split())

@@ -301,6 +301,145 @@ def _parenthesise_search_values(tree: exp.Expr) -> None:
                 _parenthesise(search)
 
 
+BITWISE_ON_DUCKDB = (  # an exclusive or is written as a call there
+    exp.BitwiseAnd,
+    exp.BitwiseOr,
+    exp.BitwiseLeftShift,
+    exp.BitwiseRightShift,
+)
+BITWISE = (*BITWISE_ON_DUCKDB, exp.BitwiseXor)
+# The operators of text, bits and numbers. A ``CONCAT`` is written as one.
+ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Neg, exp.BitwiseNot)
+TIGHT = (*BITWISE, *ARITHMETIC, exp.DPipe)
+# Other operators that can stand beside ``||``.
+OTHER_OPERATORS = (exp.Collate, exp.AtTimeZone, exp.JSONExtract, exp.JSONExtractScalar)
+# Operands that no operator beside them can split.
+ALONE = (
+    *(exp.Column, exp.Literal, exp.Null, exp.Boolean, exp.Paren, exp.Subquery, exp.Cast),
+    *(exp.Identifier, exp.Placeholder, exp.Parameter, exp.Interval),
+)
+
+
+def _is_concat(node: exp.Expr | None) -> bool:
+    """A ``CONCAT``. A ``CONCAT_WS`` is one too for sqlglot, and is not meant."""
+    return isinstance(node, exp.Concat) and not isinstance(node, exp.ConcatWs)
+
+
+def _is_call_of_one(node: exp.Expr | None) -> bool:
+    """A ``CONCAT`` of one argument, which is written as that argument."""
+    return node is not None and _is_concat(node) and len(node.expressions) == 1
+
+
+def _is_tight(node: exp.Expr | None) -> bool:
+    return isinstance(node, TIGHT) or _is_concat(node)
+
+
+def _is_loose(node: exp.Expr | None) -> bool:
+    """A comparison or a logical operation. A predicate that is a function, as ``REGEXP_LIKE`` and
+    ``ARRAY_CONTAINS``, is none."""
+    if isinstance(node, exp.Connector | exp.Not | exp.Escape):
+        return True
+    return isinstance(node, exp.Predicate) and not isinstance(node, exp.Func)
+
+
+def _is_split_argument(operation: exp.Expr, dialect: str) -> bool:
+    """Whether a bitwise operation is an argument of a ``CONCAT`` of two or more, and is written
+    after another operand with no parenthesis or comma between."""
+    call = operation
+    while _is_call_of_one(call.parent):
+        call = call.parent  # type: ignore[assignment]
+    if not _is_concat(call.parent):
+        return False
+    operators: tuple[type[exp.Expr], ...] = (*TIGHT, *OTHER_OPERATORS)
+    if dialect == "postgres":  # has an operator for REGEXP_LIKE
+        operators = (*operators, exp.RegexpLike, exp.RegexpILike)
+    node = operation
+    while _is_concat(node.parent) or isinstance(node.parent, operators):
+        parent = node.parent
+        assert parent is not None
+        first = parent.expressions[0] if _is_concat(parent) else parent.this
+        if node is not first or isinstance(parent, exp.Neg | exp.BitwiseNot):
+            return True
+        node = parent
+    return False
+
+
+def _follows_a_join(operation: exp.Expr) -> bool:
+    """Whether the left side of a bitwise operation is a text join with no parentheses."""
+    side = operation.this
+    while _is_call_of_one(side):
+        side = side.expressions[0]
+    return isinstance(side, exp.DPipe) or _is_concat(side)
+
+
+def _outermost(operation: exp.Expr) -> exp.Expr:
+    """The outermost text join, bitwise operation or arithmetic around an operation. It is looked
+    for outside of a function, parentheses and a subquery too: an engine that refused the query for
+    what stands in them would now run it, with what the operators around them misread."""
+    top = node = operation
+    while node.parent is not None:
+        node = node.parent
+        if _is_tight(node):
+            top = node
+    return top
+
+
+def _operands(top: exp.Expr) -> list[exp.Expr] | None:
+    """Every operand in an expression, operations among them, that gets parentheses to be read as in
+    the tree. None when a comparison or a logical operation is joined or computed with."""
+    found = [top]
+    parts = [top]
+    while parts:
+        part = parts.pop()
+        # a call of one argument that is no operand itself joins nothing
+        joins = _is_tight(part) and not (_is_call_of_one(part) and not _is_tight(part.parent))
+        for operand in part.iter_expressions():
+            if joins and _is_loose(operand):
+                return None
+            parts.append(operand)
+            # a chain of one operator is read from the left anyway
+            in_chain = (
+                isinstance(part, exp.Binary)
+                and type(operand) is type(part)
+                and operand.arg_key == "this"
+            )
+            if _is_tight(part):
+                splits = not isinstance(operand, ALONE)
+            else:  # sqlglot can write a number in a text, as in INTERVAL '-1 year'
+                number = isinstance(operand, exp.Neg) and isinstance(operand.this, exp.Literal)
+                splits = _is_tight(operand) and not number
+            if splits and not in_chain:
+                found.append(operand)
+    return found
+
+
+def _parenthesise_joins_beside_bitwise(tree: exp.Expr, dialect: str) -> None:
+    """Keep the reading of a text join beside a bitwise operation on PostgreSQL and DuckDB.
+
+    In a layer ``||`` and the bitwise operators have one rank, read from the left, and an argument
+    of ``CONCAT`` is one operand. sqlglot writes ``CONCAT(a, b & c)`` as ``a || b & c``, which
+    PostgreSQL reads as ``(a || b) & c``. DuckDB binds ``&``, ``|``, ``<<`` and ``>>`` tighter than
+    ``||``, and so reads ``a || b & c`` as ``a || (b & c)``.
+
+    The outermost expression around one of the two gets the parentheses of its whole tree, and
+    another expression none. Parentheses around a part alone can turn what an engine refused into
+    a value that the tree does not have. An expression that joins a comparison or a logical
+    operation is left as it is: that text is read in another way too."""
+    expressions: dict[int, exp.Expr] = {}
+    for operation in tree.find_all(*BITWISE):
+        on_the_left = (
+            dialect == "duckdb"
+            and isinstance(operation, BITWISE_ON_DUCKDB)
+            and _follows_a_join(operation)
+        )
+        if on_the_left or _is_split_argument(operation, dialect):
+            top = _outermost(operation)
+            expressions[id(top)] = top
+    for top in expressions.values():
+        for operand in _operands(top) or ():
+            _parenthesise(operand)
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     tree = tree.copy()
     _parenthesise_search_values(tree)
@@ -309,6 +448,8 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _parenthesise_matches(tree)
     elif dialect == "postgres":
         _replace_every_match(tree)
+    if dialect in ("postgres", "duckdb"):
+        _parenthesise_joins_beside_bitwise(tree, dialect)
     return tree.sql(dialect=dialect, identify=True)
 
 

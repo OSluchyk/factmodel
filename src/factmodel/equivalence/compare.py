@@ -385,8 +385,8 @@ def _outermost(operation: exp.Expr) -> exp.Expr:
 
 
 def _operands(top: exp.Expr) -> list[exp.Expr] | None:
-    """Every operand in an expression, operations among them, that gets parentheses so that it is
-    read as in the tree. None when a comparison or a logical operation is joined or computed with."""
+    """Every operand in an expression, operations among them, that gets parentheses to be read as in
+    the tree. None when a comparison or a logical operation is joined or computed with."""
     found = [top]
     parts = [top]
     while parts:

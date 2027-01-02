@@ -1,0 +1,5 @@
+constraint_schema,constraint_name,unique_constraint_schema,unique_constraint_name
+S,FK_O,S,PK_P
+S,FK_OO,S,PK_PP
+S,FK_OUT,S2,PK_Z
+S,FK_GONE,S,PK_GONE

@@ -16,23 +16,28 @@ that is not both is ``enforced: false`` (D-091).
 Oracle has no ``INFORMATION_SCHEMA``. The queries of ``oracle`` read its data dictionary, and their
 results have the names and the columns of the five standard views, without a catalog.
 
-Two engines get fewer queries, as they do not have every view, and a comment above the queries
-says which view is missing and what the snapshot lacks: ``snowflake`` has no
-``KEY_COLUMN_USAGE``, and ``trino`` has ``TABLES`` and ``COLUMNS`` only. ``mssql`` gets all five;
+Two engines do not have every view, and a comment above the queries says which one is missing.
+``trino`` has ``TABLES`` and ``COLUMNS`` only, so it gets two queries and its snapshot has no key.
+``snowflake`` has no ``KEY_COLUMN_USAGE``: it gets the other four queries and three commands,
+``SHOW PRIMARY KEYS``, ``SHOW UNIQUE KEYS`` and ``SHOW IMPORTED KEYS``, whose results are the
+files ``PRIMARY_KEYS``, ``UNIQUE_KEYS`` and ``IMPORTED_KEYS``. ``flavours/snowflake.py`` says
+which columns they need and what stops their read. ``mssql`` gets all five;
 its ``KEY_COLUMN_USAGE`` has no ``position_in_unique_constraint``, so that query does not ask
 for it, and its ``REFERENTIAL_CONSTRAINTS`` query names no target for a foreign key to a unique
 index, which is then not held: the views do not hold the columns of an index. ``bigquery`` has a
 set of queries of its own.
 
-The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
-printed queries of every flavour but BigQuery and Oracle select it. A snapshot names an object
-without its catalog, so the read keeps one. The catalogs of an export are those that ``TABLES``
-and ``COLUMNS`` name in the schema that is read; the key views are not asked, as an engine may
-write another name there. A location such as ``db.s`` names the catalog ``db``: rows of the
-other catalogs are left out, and an export that holds other catalogs only stops the read. When
-the location names no catalog, two catalogs stop the read. Files without the column are read as
-one catalog. The BigQuery flavour does not look at the catalog: its queries name the project
-and the dataset.
+The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the printed
+queries of every flavour but BigQuery and Oracle select it. A snapshot names an object without its
+catalog, so the read keeps one. The catalogs of an export are those that ``TABLES`` and ``COLUMNS``
+name in the schema that is read; the key views are not asked, as an engine may write another name
+there. The three files of Snowflake are asked too: the database of a row (``database_name``,
+``fk_database_name``) counts as a catalog when the location names none, and a row of another
+database than the location names is left out. A location such as ``db.s`` names the catalog ``db``:
+rows of the other catalogs are left out, and an export that holds other catalogs only stops the
+read. When the location names no catalog, two catalogs stop the read. Files without the column are
+read as one catalog. The BigQuery flavour does not look at the catalog: its queries name the
+project and the dataset.
 
 The ``table_type`` of a ``TABLES`` row, in any letter case, gives the object type:
 
@@ -50,15 +55,18 @@ foreign keys to it: a key left there can name a table the snapshot does not hold
 DuckDB lists temporary objects under a catalog of their own, ``temp``: beside a table of the same
 schema they are a second catalog, and a location that names that of the table leaves them out.
 
-A foreign key the views list that a table does not hold is listed under
-``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose own columns or target
-columns are not found, and both keys of a name used twice in one schema with two targets (the
-views do not say which target belongs to which table, so neither is held).
+A foreign key that the views, or ``IMPORTED_KEYS`` of Snowflake, list and a table does not hold
+is listed under ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose own columns
+or target columns are not found, and both keys of a name used twice in one schema with two targets
+(the views do not say which target belongs to which table, so neither is held). From
+``IMPORTED_KEYS``: a key whose target stands in another schema or database or is no object of the
+export, or whose rows name two targets.
 
 A primary or unique key the views list that a table does not hold is listed under
 ``extensions.declared_keys_not_read`` in the same form: ``TABLE_CONSTRAINTS`` names it, and
 ``KEY_COLUMN_USAGE`` is not in the export or has no row that matches it by schema, table and
-name, so its columns are not known. A key of a view is in neither list;
+name, so its columns are not known. For Snowflake ``PRIMARY_KEYS`` or ``UNIQUE_KEYS`` does not
+give them either. A key of a view is in neither list;
 a key of a materialized view is, as of a table.
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
@@ -98,7 +106,7 @@ STANDARD_VIEWS = (
 )
 REQUIRED_VIEWS = ("TABLES", "COLUMNS")
 CATALOG_COLUMNS = ("table_catalog", "constraint_catalog")
-# extensions: the foreign keys the views list that the snapshot does not hold
+# extensions: the foreign keys the export lists that the snapshot does not hold
 KEYS_NOT_READ = "keys_not_read"
 # extensions: the primary and unique keys the views list that the snapshot does not hold
 DECLARED_KEYS_NOT_READ = "declared_keys_not_read"
@@ -187,15 +195,17 @@ def catalog_of(source: Source) -> str | None:
     return parts[0] if len(parts) == 2 and all(parts) else None
 
 
-def _one_catalog(rows: Rows, source: Source) -> Rows:
+def _one_catalog(rows: Rows, source: Source, extra: tuple[str, ...] = ()) -> Rows:
     """The rows of the catalog that the location names, of rows already cut to the schema that
     is read. Rows of other catalogs only stop with one line, and so do two catalogs when the
-    location names none, also when no name repeats: keys are paired by schema and name."""
+    location names none, also when no name repeats: keys are paired by schema and name. The
+    ``extra`` files of a flavour name their catalog in ``table_catalog``, as the engine does in
+    ``TABLES``."""
     catalog = catalog_of(source)
     held = {
         str(row["table_catalog"])
-        for view in REQUIRED_VIEWS
-        for row in rows[view]
+        for view in (REQUIRED_VIEWS if catalog else (*REQUIRED_VIEWS, *extra))
+        for row in rows.get(view, [])
         if row.get("table_catalog") not in (None, "")
     }
     names = ", ".join(repr(name) for name in sorted(held))
@@ -215,10 +225,12 @@ def _one_catalog(rows: Rows, source: Source) -> Rows:
         )
     # a key row that names no catalog of the export says nothing (ClickHouse writes ``def``)
     others = held - {catalog}
-    return {
-        view: [r for r in items if _schema(r, *CATALOG_COLUMNS) not in others]
-        for view, items in rows.items()
-    }
+
+    def is_read(view: str, row: dict[str, Any]) -> bool:
+        named = _schema(row, *CATALOG_COLUMNS)
+        return named in (None, catalog) if view in extra else named not in others
+
+    return {view: [r for r in items if is_read(view, r)] for view, items in rows.items()}
 
 
 def _schema_filter(rows: Rows, schema: str | None) -> Rows:
@@ -230,13 +242,14 @@ def _schema_filter(rows: Rows, schema: str | None) -> Rows:
     }
 
 
-def _ordered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def in_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows by ``ordinal_position``; an empty one counts as 0."""
     return sorted(rows, key=lambda r: _int(r.get("ordinal_position")) or 0)
 
 
 def standard_fields(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
-    for column in _ordered(columns):
+    for column in in_order(columns):
         type_text = str(column["data_type"])
         inner = element(type_text)
         item = {
@@ -279,7 +292,7 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
     for u in usage:
         where = _schema(u, "constraint_schema", "table_schema")
         columns_of.setdefault((where, str(u["constraint_name"])), []).append(u)
-    columns_of = {k: _ordered(v) for k, v in columns_of.items()}
+    columns_of = {k: in_order(v) for k, v in columns_of.items()}
 
     def columns(schema: str | None, name: str) -> list[dict[str, Any]]:
         found = columns_of.get((schema, name)) or columns_of.get((None, name))
@@ -370,7 +383,7 @@ def build(
         rows = module.prepare(rows)
     rows = _schema_filter(rows, schema_of(source))
     if module.READS_CATALOG:
-        rows = _one_catalog(rows, source)
+        rows = _one_catalog(rows, source, module.EXTRA_VIEWS)
     enforced = module.enforced(engine)
     one_schema_each(rows["TABLES"], "set location to the schema to read")
     objects = []
@@ -391,7 +404,10 @@ def build(
         module.extras(name, columns, rows, obj)
         objects.append(obj)
     # the keys first: a key lost with a column the model cannot hold is told by read_in_part
-    lost = keys_not_held(rows, objects)
+    listed = rows.get("TABLE_CONSTRAINTS", [])
+    if hasattr(module, "listed_keys"):  # keys that only a file of the engine names
+        listed = [*listed, *module.listed_keys(rows)]
+    lost = keys_not_held({**rows, "TABLE_CONSTRAINTS": listed}, objects)
     partly = sorted(set(unheld(objects)))
     target = source.location or source.id
     document: dict[str, Any] = {

@@ -1162,12 +1162,22 @@ def accept(root: Path, layer_id: str, model: Model | None = None) -> bool:
 
 
 def script(
-    root: Path, model: Model, layer_id: str, dialect: str, corpus: Path | None = None
+    root: Path,
+    model: Model,
+    layer_id: str,
+    dialect: str,
+    corpus: Path | None = None,
+    *,
+    on_import: Callable[[], None] | None = None,
 ) -> str:
     """A shell script that runs both sides of every executable item on a live engine and prints
-    counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
+    counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse).
+    ``on_import`` is called when the consumer is imported and nothing is rendered yet: only then
+    is a dialect known that the consumer registers."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
+    if on_import is not None:
+        on_import()
     strategy = vocabulary.text_map("dialect_json_wrap").get(dialect)
     stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
     lines = [

@@ -15,6 +15,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from sqlglot import exp
+
 from factmodel import vocabulary
 from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
@@ -22,6 +24,7 @@ from factmodel.equivalence import causes, compare
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, read_corpus
+from factmodel.equivalence.json_paths import NotWhole
 from factmodel.model.loader import Model, whole_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
@@ -750,6 +753,14 @@ def _reference_read(item: CorpusItem, s: Setup, url: str, dialect: str) -> bool 
         return None
 
 
+def _written(tree: exp.Expr, dialect: str) -> tuple[str | None, str | None]:
+    """The SQL of one side, or None and why it cannot be written in full."""
+    try:
+        return compare.render(tree, dialect), None
+    except NotWhole as error:
+        return None, str(error)
+
+
 def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> ItemResult:
     sql = _compile(fn, item, s.layer)
     if sql is None:
@@ -758,12 +769,13 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
         if item.mode == "same_predicate":
             same = compare.normalise(sql) == compare.normalise(item.reference)
             return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
-        mine = compare.render(compare.bind(sql, s.tables), dialect)
+        mine, lost_left = _written(compare.bind(sql, s.tables), dialect)
         tree = compare.bind(item.reference, s.tables)
-        theirs = compare.render(tree, dialect)
+        theirs, lost_right = _written(tree, dialect)
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
-    (left, why_left), (right, why_right) = _ask(url, mine), _ask(url, theirs)
+    left, why_left = (None, lost_left) if mine is None else _ask(url, mine)
+    right, why_right = (None, lost_right) if theirs is None else _ask(url, theirs)
     read = None if right is None else compare.holds_a_value(right, compare.count_columns(tree))
     if left is None or right is None:
         side, why = ("consumer", why_left) if left is None else ("reference", why_right)
@@ -832,7 +844,8 @@ def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | Non
 
 def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
     """Why the output of the script holds no counts for an item: the script asks nothing for an
-    item whose SQL does not parse, and a local run calls that ``SQL does not parse``."""
+    item whose SQL does not parse, and a local run calls that ``SQL does not parse``. Nor does it
+    for SQL that cannot be written in full, and says so in the script."""
     try:
         sql = _compile(fn, item, s.layer)
         if sql is not None:
@@ -1222,8 +1235,12 @@ def script(
             parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
         else:
-            counted = quote(compare.render(values, dialect), ["reference_values"])
-            lines.append(f"run_reference {item.id} {counted}")
+            try:
+                counted = quote(compare.render(values, dialect), ["reference_values"])
+                lines.append(f"run_reference {item.id} {counted}")
+            except NotWhole as error:
+                parsed = False
+                lines.append(f"# {item.id}: the reference is not asked: {error}")
         if item.mode == "same_predicate":
             continue
         sql = _compile(fn, item, s.layer)
@@ -1239,6 +1256,9 @@ def script(
                 ),
                 dialect,
             )
+        except NotWhole as error:
+            lines.append(f"# {item.id}: the consumer's SQL is not asked: {error}")
+            continue
         except Exception:  # SQL sqlglot cannot parse
             lines.append(f"# {item.id}: the consumer's SQL does not parse")
             continue

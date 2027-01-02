@@ -187,6 +187,45 @@
 
 # --- pair: a consumer and a reference, on the path script
 
+- name: different-second-json-path
+  kind: pair
+  about: >-
+    A JSON_EXTRACT with two paths of which only the second differs; the first value alone is the
+    same on both sides.
+  consumer: >-
+    SELECT JSON_EXTRACT('{"a": 4, "b": 5, "c": 6}', '$.a', '$.b')
+  reference: >-
+    SELECT JSON_EXTRACT('{"a": 4, "b": 5, "c": 6}', '$.a', '$.c')
+  mode: same_rows
+  outcomes:
+    duckdb: {local: fail, script: fail}
+
+- name: json-paths-of-a-quantified-document
+  kind: pair
+  about: >-
+    A JSON_EXTRACT with two paths whose document compares with ALL over VALUES, which the parser
+    reads as a function with a query for an argument.
+  consumer: >-
+    SELECT JSON_EXTRACT(CASE WHEN 1 = ALL (VALUES (1)) THEN '[7,8]' END, '$[0]', '$[1]')
+  reference: >-
+    SELECT JSON_EXTRACT('[7,8]', ['$[0]', '$[1]'])
+  mode: same_rows
+  outcomes:
+    duckdb: {local: pass, script: pass}
+
+- name: json-path-from-a-column
+  kind: pair
+  about: >-
+    A JSON_EXTRACT with two paths of which the second is a column: DuckDB takes only constants in
+    a list of paths, so the query has no answer.
+  consumer: >-
+    SELECT JSON_EXTRACT('[7,8]', '$[0]', p) FROM (SELECT '$[1]' AS p) AS t
+  reference: >-
+    SELECT JSON_EXTRACT('[7,8]', '$[0]', '$[1]')
+  mode: same_rows
+  outcomes:
+    duckdb: {local: error, script: error}
+
 - name: nocase-in-union
   kind: pair
   about: >-

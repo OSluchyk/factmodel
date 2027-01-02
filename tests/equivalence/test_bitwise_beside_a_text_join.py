@@ -112,6 +112,43 @@ ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
         "abc7532",
         REFUSED,
     ),
+    "minus before a first operation": ("-CONCAT(item.i & 3, '5')", REFUSED, REFUSED),
+    "complement before a first operation": ("~CONCAT(item.i & 3, '5')", REFUSED, REFUSED),
+    "multiplied first operation": ("2 * CONCAT(item.i & 3, '5')", REFUSED, REFUSED),
+    "first operation subtracted": ("9 - CONCAT(item.i & 3, '5')", REFUSED, REFUSED),
+    "collation, multiplied": (
+        'CONCAT(CONCAT(item.t, item.i & 3) COLLATE "C", item.j) * 2',
+        REFUSED,
+        REFUSED,
+    ),
+    "first operation and a collation": (
+        'item.s || CONCAT(item.i & 3, item.t) COLLATE "C"',
+        "abc27",
+        "abc27",
+    ),
+    "in a match": ("REGEXP_LIKE('2a', CONCAT(item.i & 3, 'a'))", True, True),
+    "beside exists": ("CONCAT(item.s, item.i & 3, EXISTS(SELECT 1))", "abc2true", "abc2true"),
+    "beside a function that compares": (
+        "CONCAT(item.s, item.i & 3, ARRAY_CONTAINS(ARRAY(1, 2), 2))",
+        "abc2true",
+        "abc2true",
+    ),
+    "beside a comparison in parentheses": (
+        "CONCAT(item.s, item.i & 3, (item.t = '7'))",
+        "abc2true",
+        "abc2true",
+    ),
+    "complement twice": ("CONCAT(item.s, item.i & 3, ~ ~item.i)", "abc22", "abc22"),
+    "two numbers beside a function": (
+        "CONCAT(item.s, CONCAT(item.j, item.k), LOWER(CONCAT(item.t, item.i & 3)))",
+        "abc5372",
+        REFUSED,
+    ),
+    "two numbers beside parentheses": (
+        "CONCAT(item.s, CONCAT(item.j, item.k), (CONCAT(item.t, item.i & 3)))",
+        "abc5372",
+        REFUSED,
+    ),
     "two numbers": ("CONCAT(item.s, CONCAT(item.i, item.i & 3))", "abc22", REFUSED),
 }
 # a bitwise operator stands after a text join: DuckDB gave these a value
@@ -128,6 +165,7 @@ AFTER_A_JOIN = {
     "shift after a call": "CONCAT(item.s, item.i) >> 1",
     "after a call of one": "CONCAT(item.s || item.i) & 3",
     "both boundaries": "CONCAT(item.s, item.i & 3) & item.j",
+    "beside a match": "REGEXP_LIKE(item.s, 'a') || item.s || item.i & 3",
     "beside a comparison": "item.s || item.i & 3 = 'abc2'",
     "beside like": "item.s || item.i & 3 LIKE 'abc%'",
     "in a function": "LENGTH(item.s || item.i & 3)",
@@ -238,8 +276,8 @@ def test_the_rest_keeps_its_outcome(name: str, engine: str) -> None:
     _check(engine, _select(expression), value)
 
 
-# left as sqlglot writes them: the operation stands first and was read right, the operator of the
-# argument is not a bitwise one, or a comparison is joined
+# left as sqlglot writes them: the operation stands first and is read as one operand, the
+# operator of the argument is not a bitwise one, or a comparison is joined
 LEFT_ALONE = [
     "CONCAT(item.i & 3, '-', CONCAT(item.j, item.k))",
     "CONCAT(item.i & 3, '-', item.j || item.k)",
@@ -258,6 +296,10 @@ LEFT_ALONE = [
     "CONCAT(item.s, item.i & 3, CONCAT(item.j = 5 AND item.i = 2))",
     "CONCAT(item.s, CONCAT(item.t, item.i & 3) = 'x')",
     "CONCAT(item.s, NOT CONCAT(item.t, item.i & 3) = 'x')",
+    "CONCAT(item.s, item.i & 3, item.s LIKE 'a' ESCAPE 'b')",
+    'CONCAT(item.s, item.j = 5, CONCAT(item.t, item.i & 3) COLLATE "C")',
+    "CONCAT(item.s, CONCAT(item.t, item.i & 3) COLLATE \"C\" = 'x')",
+    "CONCAT(item.s, (CONCAT(item.t, item.i & 3)) = 'x')",
     "CONCAT_WS('-', item.s, item.i & 3)",
 ]
 
@@ -267,6 +309,20 @@ LEFT_ALONE = [
 def test_another_form_keeps_its_text(expression: str, engine: str) -> None:
     tree = compare.bind(_select(expression), {})
     assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CONCAT(item.s, item.j = 5, LOWER(CONCAT(item.t, item.i & 3)))",
+        "CONCAT(item.s, LOWER(CONCAT(item.t, item.i & 3)) = 'x')",
+    ],
+)
+def test_a_function_beside_a_comparison_stays_refused_on_postgres(expression: str) -> None:
+    """PostgreSQL would compare the joined text, and the tree joins the comparison."""
+    tree = compare.bind(_select(expression), {})
+    text = compare.render(tree, "postgres")
+    assert text == tree.sql(dialect="postgres", identify=True)
 
 
 @pytest.mark.parametrize(

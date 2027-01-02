@@ -3,8 +3,8 @@
 sqlglot writes such a call as an arrow with the first path alone. DuckDB gives one ``JSON[]`` cell
 for ``json_extract(document, [path, ...])``. What stands in the document and the paths is handed to
 DuckDB, which decides what it accepts: what is asked here is whether the text still holds each part
-of the call. Where sqlglot leaves one out, or says that it cannot carry one over, the call is refused.
-So is one with a parsed path that DuckDB has no form for, such as a slice."""
+of the call. Where sqlglot leaves one out, or says that it cannot carry one over, the call is
+refused. So is one with a parsed path that DuckDB has no form for, such as a slice."""
 
 import re
 from collections.abc import Iterator
@@ -324,8 +324,8 @@ def _not_named(
 
 
 def _said_of(node: exp.Expr, known: set[str], dialect: sqlglot.Dialect) -> exp.Expr:
-    """The function of which sqlglot says that it cannot carry it over, when it is found: it can stand
-    in ``RESPECT NULLS``, which is no function, below the one looked at. Else the one looked at."""
+    """The function of which sqlglot says that it cannot carry it over, when it is found: it can
+    stand in ``RESPECT NULLS``, which is no function, below the one looked at. Else that one."""
     for part in reversed(list(node.walk())):
         if _write(part, dialect)[1] - known:
             inner = part.this if isinstance(part, exp.RespectNulls | exp.IgnoreNulls) else part

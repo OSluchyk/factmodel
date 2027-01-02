@@ -206,14 +206,25 @@ def test_a_join_whose_neutral_reading_has_no_value_fails(
     assert (on_postgres(probe), on_duckdb(probe)) == (FAILED, FAILED)
 
 
+PATTERN = "target.p || target.q"
 OTHER = "REGEXP_LIKE(item.s, target.q)"
 NESTED = "REGEXP_LIKE(item.s, CONCAT('^', target.id || item.id))"
 FLAT = "REGEXP_LIKE(item.s, '^' || target.id || item.id)"
+# the fingerprints of join_match and fan_out before the parentheses were written
+FLAT_DIGESTS = [
+    "sha256:ead19dcd37bb4246d521760a8bd5d7014751d8266048be4e017efb5977964404",
+    "sha256:59bce96230dcbec488760c2f9b1cf3f1b9ec8a2033cb20d86513c3fa9b3ff701",
+]
+SQLITE_DIGESTS = [
+    "sha256:72e59745f6e8cfd736406e711c624aba018ba0a36d8c75d2ad9892d745953ba7",
+    "sha256:14328cdb8e59234da93b4ef1be59a43152e302afa43c6683588496d3e7bca03f",
+]
 TWO_CALLS = f"{CALL} || CONCAT({OTHER}, 'y') = 'truetruey'"
 NO_PAIR, PAIR = ((1, 1, 1, 1), (0, 0, 0)), ((1, 0, 0, 1), (1, 1, 0))
 NONE_OF_SEVEN, ALL_OF_SEVEN = ((7, 7, 7, 7), (0, 0, 0)), ((7, 0, 0, 7), (1, 7, 0))
 FOUR_OF_SEVEN = ((7, 3, 3, 7), (1, 4, 0))
-JOINED = "REGEXP_LIKE(item.s, target.p || target.q) IS NOT NULL"
+JOINED_CALL = "REGEXP_LIKE(item.s, target.p || target.q)"
+JOINED = f"{JOINED_CALL} IS NOT NULL"
 # id, join, rows, the counts of join_match and fan_out, whether PostgreSQL refuses the join
 GROUPED = [
     ("N1", NESTED, "seven", NONE_OF_SEVEN, True),
@@ -244,6 +255,21 @@ GROUPED = [
     (
         "nested beside a function",
         f"CONCAT(LOWER('' || {CALL}), target.id || item.id) = 'true11'",
+        "abc",
+        PAIR,
+        True,
+    ),
+    (
+        "nested around a CASE",
+        f"CONCAT('x', target.id || item.id, CASE WHEN {JOINED_CALL} AND item.id > 0 THEN '' "
+        "ELSE 'b' END) = 'x11'",
+        "abc",
+        PAIR,
+        True,
+    ),
+    (
+        "nested in a CONCAT of one",
+        f"CONCAT('x', CONCAT(target.id || item.id), {CALL}) = 'x11true'",
         "abc",
         PAIR,
         True,
@@ -281,6 +307,24 @@ def test_each_operand_stays_one(
     assert found == ([FAILED, FAILED] if refused else want)
 
 
+@pytest.mark.parametrize(
+    ("join", "counts"),
+    [
+        (f"CONCAT('x', {CALL}) COLLATE \"C\" IS NOT NULL", (7, 0, 0, 7)),
+        (f"CONCAT('x', {CALL}) COLLATE \"C\" = target.c", (7, 5, 5, 7)),
+        (f"REGEXP_LIKE(CONCAT('x', item.s) COLLATE \"C\", {PATTERN})", (7, 4, 4, 7)),
+    ],
+    ids=["null test", "compared", "subject"],
+)
+def test_a_concat_under_collate_stays_one_operand(
+    on_postgres: Count, on_duckdb: Count, join: str, counts: Counts
+) -> None:
+    """Only for a PostgreSQL source: the text stored for DuckDB stays as it was."""
+    probe = _probe(ID + join, "postgres")
+    assert on_postgres(probe) == _named(counts)
+    assert on_duckdb(probe) == _named(counts)
+
+
 @pytest.mark.parametrize("stored", ["postgres", "duckdb"])
 @pytest.mark.parametrize("kind", ["join_match", "fan_out"])
 def test_a_nested_and_a_flat_join_are_two_probes(kind: str, stored: str) -> None:
@@ -290,10 +334,10 @@ def test_a_nested_and_a_flat_join_are_two_probes(kind: str, stored: str) -> None
 
 
 def test_the_text_stored_for_duckdb_changes_only_at_a_lost_boundary() -> None:
-    flat = _probe(ID + FLAT, "duckdb")
-    assert """REGEXP_MATCHES("s"."s", '^' || "t"."id" || "s"."id")""" in flat.sql
-    digest = "ead19dcd"
-    assert fingerprint(flat).startswith(f"sha256:{digest}")
+    flat = [_probe(ID + FLAT, "duckdb", kind) for kind in ("join_match", "fan_out")]
+    for probe in flat:
+        assert """REGEXP_MATCHES("s"."s", '^' || "t"."id" || "s"."id")""" in probe.sql
+    assert [fingerprint(probe) for probe in flat] == FLAT_DIGESTS
     beside = _probe(f"{ID}{CALL} AND CONCAT('^', target.id || item.id) <> target.c", "duckdb")
     assert """'^' || "t"."id" || "s"."id" <> "t"."c\"""" in beside.sql
 
@@ -307,12 +351,17 @@ def test_the_text_stored_for_duckdb_changes_only_at_a_lost_boundary() -> None:
     ids=["D1", "D2"],
 )
 def test_two_meanings_have_two_fingerprints(one: str, other: str) -> None:
-    assert fingerprint(_probe(one, "postgres")) != fingerprint(_probe(other, "postgres"))
+    for kind in ("join_match", "fan_out"):
+        found = {fingerprint(_probe(join, "postgres", kind)) for join in (one, other)}
+        assert len(found) == 2
 
 
 def test_a_probe_stored_for_sqlite_keeps_its_order(on_postgres: Count) -> None:
-    """SQLite gets the call as an operator too, so the stored text has no reading to correct."""
-    assert on_postgres(_probe(LEFT, "sqlite")) == _named(CONTROLS["L1"][1])
+    """The text stored for SQLite has no parentheses, and PostgreSQL reads it as the join of L1."""
+    match, fan = (_probe(LEFT, "sqlite", kind) for kind in ("join_match", "fan_out"))
+    assert on_postgres(match) == _named(CONTROLS["L1"][1])
+    assert on_postgres(fan) == {"max_fan_out": 1, "rows_read": 1, "repeated_rows": 0}
+    assert [fingerprint(match), fingerprint(fan)] == SQLITE_DIGESTS
 
 
 def test_a_call_that_begins_a_text_join_keeps_its_text_and_fingerprint() -> None:

@@ -741,7 +741,7 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
-    # a text of PostgreSQL or SQLite has the order of that engine, which the tree does not show:
+    # the tree of a DuckDB text has the order in which DuckDB reads it; that of PostgreSQL has not:
     # sqlglot reads ``x ~ a || b`` as the function with a joined pattern, and PostgreSQL does not
     if _is(dialect, Postgres) and _is(probe.dialect, DuckDB):
         tree = _group_pattern_matches(tree, dialect)
@@ -765,7 +765,8 @@ def _group_pattern_matches(query: exp.Expr, dialect: str) -> exp.Expr:
 
     The text for each dialect gets them around a text join inside these forms that is a later
     operand of another one: ``'x' || CONCAT(a, b)`` is written ``'x' || a || b``, and PostgreSQL
-    joins two numbers only there. Everything else is written as it was, so the fingerprint of its
+    joins two numbers only there. PostgreSQL also gets them around a ``CONCAT`` under ``COLLATE``,
+    which binds tighter than ``||``. Everything else is written as it was, so the fingerprint of its
     probe stays."""
     query = query.copy()
     grouped: dict[int, exp.Expr] = {}
@@ -779,9 +780,11 @@ def _group_pattern_matches(query: exp.Expr, dialect: str) -> exp.Expr:
         if not (joined or _is_behind_a_join(call)):
             continue
         form = _whole_form(call)
-        parts = [n for n in form.find_all(exp.DPipe, exp.Concat) if _is_later_operand(n)]
+        texts = [n for n in form.find_all(exp.DPipe, exp.Concat) if _is_text_join(n)]
+        parts = [n for n in texts if _is_later_operand(n)]
         if _is(dialect, Postgres):
             parts += [pattern] if joined else []
+            parts += [n for n in texts if isinstance(n.parent, exp.Collate)]
             parts += [n for n in form.find_all(exp.RegexpLike) if _is_operand(n)]
         grouped |= {id(n): n for n in parts if n.args.get("flag") is None}
     for node in grouped.values():
@@ -805,20 +808,22 @@ def _is_first(node: exp.Expr) -> bool:
     return node.parent is not None and next(node.parent.iter_expressions()) is node
 
 
-def _under_collate(node: exp.Expr) -> exp.Expr:
-    while isinstance(node.parent, exp.Collate) and _is_first(node):
-        node = node.parent
-    return node
-
-
-def _is_operand(node: exp.Expr) -> bool:
-    """Whether the node, also under ``COLLATE``, is an operand of a text join."""
-    return _is_text_join(_under_collate(node).parent)
+def _is_operand(call: exp.Expr) -> bool:
+    """Whether the call, also under ``COLLATE``, is an operand of a text join."""
+    while isinstance(call.parent, exp.Collate) and _is_first(call):
+        call = call.parent
+    return _is_text_join(call.parent)
 
 
 def _is_later_operand(join: exp.Expr) -> bool:
-    """Whether the node is a text join and an operand of another one, but not the first."""
-    return _is_text_join(join) and _is_operand(join) and not _is_first(_under_collate(join))
+    """Whether the text join is an operand of another one, but not the first. ``COLLATE`` and a
+    ``CONCAT`` of this argument alone can stand between the two."""
+    node = join
+    while isinstance(node.parent, exp.Collate | exp.Concat) and not _is_text_join(node.parent):
+        if type(node.parent) is exp.ConcatWs or node.parent.args.get("coalesce"):
+            return False
+        node = node.parent
+    return _is_text_join(node.parent) and not _is_first(node)
 
 
 def _is_behind_a_join(call: exp.Expr) -> bool:
@@ -834,9 +839,9 @@ def _is_behind_a_join(call: exp.Expr) -> bool:
 
 
 def _whole_form(call: exp.Expr) -> exp.Expr:
-    """The call, or the outermost text join or call of its condition that holds it."""
+    """The call, or the outermost text join or call of its query that holds it."""
     form = node = call
-    while node.parent is not None and not isinstance(node.parent, exp.Connector | exp.Query):
+    while node.parent is not None and not isinstance(node.parent, exp.Query):
         node = node.parent
         if _is_text_join(node) or isinstance(node, exp.RegexpLike):
             form = node

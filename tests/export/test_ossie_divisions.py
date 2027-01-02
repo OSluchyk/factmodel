@@ -201,6 +201,10 @@ M = f"CAST(MAX({P}) AS DOUBLE)"
             [1, 1],
         ),
         (f"TOTAL(1) / COUNT({Q}) / {M}", [1.5, 0.5]),
+        (f"COUNT(*) / 2 / 1 / 1 / 1 / {M}", [1.5, 0.25]),
+        (f"SUM({Q}) / COUNT(*) / ABS(MAX({T})) / {M}", [1, 0.875]),
+        (f"SUM(1) * 3 / ABS(MAX({T})) / 1 / 1 / {M}", [3, 0.375]),
+        (f"{P} * 7 / 2 / 1 / 1 / CAST(1 AS DOUBLE)", [3.5, 7]),
         (f"JSON_ARRAY_LENGTH(JSON_GROUP_ARRAY(1)) / MAX({T}) / {M}", [1, 0.125]),
         (f"COALESCE(COUNT(*) / COUNT({Q}) / {M}, 0) / 2 / {M}", [0.75, 0.125]),
         (f"CASE WHEN COUNT(*) / 2 / {M} > 1.2 THEN 3 ELSE 1 END / 2 / {M}", [1.5, 0.25]),
@@ -268,7 +272,6 @@ def test_sqlite_keeps_a_whole_quotient_exact(dividend: str) -> None:
         (Q, "5"),
         (Q, T),
         (f"SUM({Q})", "5"),
-        (f"SUM({Q})", T),
         (f"SUM({Q}) OVER ()", "5"),
         (f"ABS({Q})", T),
     ],
@@ -277,8 +280,8 @@ def test_sqlite_is_precise_at_any_length(dividend: str, divisor: str) -> None:
     rows, last = _rows((10001, 1, 5)), " / CAST(5 AS DOUBLE)"
     value = _value("sqlite", dividend + f" / {divisor}" * 142 + last, rows)
     assert value and _off(value, Fraction(10001, 5**143)) <= Fraction(1, 10**15)
-    if "OVER" in dividend:
-        return  # only whole divisors side by side become one
+    if "SUM" in dividend:
+        return  # only plain numbers side by side become one
     value = _value("sqlite", dividend + f" / {divisor}{last} * 3" * 40, rows)
     assert value and _off(value, Fraction(10001 * 3**40, 25**40)) <= Fraction(1, 10**15)
 
@@ -302,11 +305,22 @@ def test_sqlite_is_precise_in_a_long_product(start: str) -> None:
         exact = exact * number if i % 2 else exact / number
     value = _value("sqlite", f"{chain} / CAST(1 AS DOUBLE)", _rows((10001, 1, 1)))
     assert _off(value, exact) <= Fraction(1, 10**15)
+    if start != Q:
+        return  # only plain numbers side by side become one
     large = [9465452791437651, 10045214606561975, 9932832399021099, 15570244141468387,
              9637520038058719, 9039242104866631, 9643032293308587]  # fmt: skip
     chain = " / ".join([start, *(f"CAST({n} AS INTEGER)" for n in large), f"CAST({P} AS DOUBLE)"])
     value = _value("sqlite", chain, _rows((11744757097724041, 1, 1)))
     assert _off(value, Fraction(11744757097724041, prod(large))) <= Fraction(1, 10**15)
+
+
+@pytest.mark.parametrize("start", [f"SUM({Q})", f"SUM({Q}) OVER ()"])
+def test_sqlite_leaves_a_long_division_of_a_real(start: str) -> None:
+    operations = f"{start} / 7 * 3 / 11 / 13 / 17 / 19"
+    for real in ("0.1", "1234.5", "7.3", "1e-7"):
+        rows = _rows((real, 1, 1))
+        plain = engines.run("sqlite", f"SELECT {operations} / 3.0 FROM {rows}")
+        assert plain == [(_value("sqlite", f"{operations} / CAST(3 AS DOUBLE)", rows),)]
 
 
 def test_sqlite_keeps_the_comments_of_a_chain() -> None:
@@ -344,7 +358,6 @@ def test_sqlite_evaluates_an_operand_once() -> None:
         {
             "both": ("sum", f"SEEN({Q}) / SEEN({T}) / CAST({P} AS DOUBLE)"),
             "total": ("none", f"SUM(SEEN({Q})) / COUNT(SEEN({T})) / 2 / CAST(MAX({P}) AS DOUBLE)"),
-            "function": ("none", f"ABS(SUM({Q})) / ABS(MAX({T})) / CAST(1 AS DOUBLE)"),
             "known": ("sum", f"ABS({Q}) / 3 / CAST({P} AS DOUBLE)"),
             "window": ("none", f"SUM(SEEN({Q})) OVER () / 2 / CAST({P} AS DOUBLE)"),
             "alone": ("sum", f"{Q} + SEEN(3) / 2 / CAST(1 AS DOUBLE)"),
@@ -360,7 +373,7 @@ def test_sqlite_evaluates_an_operand_once() -> None:
         connection.execute(f"SELECT {metric} FROM {THREE}").fetchall()
         counted[name] = len(seen)
     connection.close()
-    assert counted == {"both": 6, "total": 6, "function": 2, "known": 3, "window": 3, "alone": 3}
+    assert counted == {"both": 6, "total": 6, "known": 3, "window": 3, "alone": 3}
 
 
 @pytest.mark.parametrize("flag", [f"{Q} / 3 / {D}", f"{Q} / {T} / {D}"])

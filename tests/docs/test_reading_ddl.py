@@ -39,6 +39,7 @@ TYPES = "adapters/test_declared_types.py"
 SCRIPTS = "adapters/test_tsql_scripts.py"
 GIT = "adapters/test_git.py"
 NOTICES = "adapters/test_snapshot_notices.py"
+LISTED = "adapters/test_export_missing_views.py"
 UNHELD = "adapters/test_unheld_columns.py"
 ROWS = "adapters/test_standard_rows.py"
 SAID = "adapters/test_held_or_said.py"
@@ -207,6 +208,14 @@ STATEMENTS: dict[str, list[str]] = {
         f"{NOTICES}::test_foreign_keys_the_snapshot_does_not_hold_give_one_notice",
         f"{UNHELD}::test_the_sql_adapter_reading_the_standard_views_writes_both_lists",
     ],
+    "| `declared_keys_not_read` | `<table>.<constraint>`, a primary or unique key |": [
+        f"{LISTED}::test_the_command_prints_one_line_for_the_list",
+        f"{UNHELD}::"
+        "test_the_sql_adapter_reading_the_standard_views_lists_a_key_without_its_columns",
+    ],
+    "`KEY_COLUMN_USAGE`, which gives its columns, is not there or has no row that matches it": [
+        f"{LISTED}::test_a_primary_or_unique_key_without_its_columns_is_listed"
+    ],
     "`CREATE TABLE ... AS SELECT`, `LIKE o`, `CLONE` and `PARTITION OF` name no columns": [
         f"{LOST}::test_a_table_statement_that_gives_no_object_is_named"
     ],
@@ -273,6 +282,12 @@ STATEMENTS: dict[str, list[str]] = {
     ],
     "Its target columns are not in the export": [
         f"{ROWS}::test_a_foreign_key_the_snapshot_does_not_hold_is_listed"
+    ],
+    "SQL Server binds it to a unique index, whose columns the views do not hold": [
+        f"{LISTED}::test_a_foreign_key_with_no_target_name_is_not_held"
+    ],
+    "its own columns are not, as in an export without `KEY_COLUMN_USAGE`": [
+        f"{LISTED}::test_a_primary_or_unique_key_without_its_columns_is_listed"
     ],
     "one schema uses its name twice with two targets": [
         f"{ROWS}::test_a_foreign_key_name_with_two_targets_in_one_schema_is_held_by_neither_table"
@@ -632,7 +647,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 10 + 6 + 15 + 14 + 12 + 19 + 4
+    assert len(lines) == 10 + 7 + 16 + 14 + 12 + 19 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 
@@ -790,9 +805,13 @@ def test_the_notice_lines_are_the_ones_the_page_gives(tmp_path: Path, key: str) 
     assert set(extensions) == {"files", "revision", key}
 
 
-def test_the_notice_line_of_the_keys_not_read_is_the_one_another_test_holds() -> None:
+def test_the_notice_lines_of_the_keys_not_read_are_the_ones_other_tests_hold() -> None:
     held = (ROOT / "tests" / NOTICES).read_text(encoding="utf-8")
     assert f'"{_line_of_the_page("keys_not_read")}"' in held
+    held = (ROOT / "tests" / LISTED).read_text(encoding="utf-8")
+    # the line is longer than a line of code: two strings there
+    line = _line_of_the_page("declared_keys_not_read").replace(" (ext", ' "\n            "(ext')
+    assert f'"{line}"' in held
 
 
 # --- 3. what stops a snapshot ------------------------------------------------------------

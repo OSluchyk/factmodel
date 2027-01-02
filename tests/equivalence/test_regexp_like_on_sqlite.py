@@ -177,14 +177,16 @@ def test_the_connection_of_an_equivalence_run_has_the_value(tmp_path: Path) -> N
     [
         pytest.param("NULL, 1 = 1", [(None,)], id="no text and a condition"),
         pytest.param("CAST('abc' AS BLOB), CAST('b' AS BLOB)", [("x1",)], id="two blobs"),
-        pytest.param("'1', 1 = 1", None, id="a condition as the pattern"),
-        pytest.param("2, '2'", None, id="a number as the text"),
+        pytest.param("'1', 1 = 1", [("x1",)], id="a condition as the pattern"),
+        pytest.param("2, '2'", [("x1",)], id="a number as the text"),
+        pytest.param("1.5, '1'", None, id="a real beside a text"),
     ],
 )
-def test_what_the_function_of_sqlalchemy_takes(
+def test_what_the_function_of_a_local_connection_takes(
     arguments: str, rows: list[tuple[Any, ...]] | None
 ) -> None:
-    """None is a query error: a number, also the result of a condition, can cause one there."""
+    """A whole number, also the result of a condition, is read as a text. None is a query error:
+    a real beside a text causes one."""
     query = compare.bind(f"SELECT 'x' || REGEXP_LIKE({arguments}) AS v", {})
     assert harness._fetch("sqlite://", compare.render(query, "sqlite")) == rows
 

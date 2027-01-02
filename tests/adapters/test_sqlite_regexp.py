@@ -94,6 +94,20 @@ def test_the_rest_is_as_before(name: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("expression", "want"),
+    [
+        pytest.param("CAST(x'ff' AS TEXT) REGEXP NULL", FAILED, id="a text that is not UTF-8"),
+        pytest.param("NULL REGEXP CAST(x'ff' AS TEXT)", FAILED, id="such a text as the pattern"),
+        pytest.param("x'ff' REGEXP NULL", None, id="the same bytes as a blob"),
+        pytest.param("NULL REGEXP x'ff'", None, id="such a blob as the pattern"),
+    ],
+)
+def test_a_text_the_driver_cannot_decode_fails_also_beside_null(expression: str, want: Any) -> None:
+    # the driver refuses it before it calls the function
+    _holds(_value("sqlite://", f"SELECT {expression}"), want)
+
+
+@pytest.mark.parametrize(
     ("where", "want"),
     [
         pytest.param("i REGEXP '2'", {"measurement": {"n": 1}}, id="M1 a number"),

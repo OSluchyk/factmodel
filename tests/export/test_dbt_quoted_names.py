@@ -397,7 +397,8 @@ def test_the_end_of_a_join_reads_what_the_join_reads(
             for name in {written, f'"{written}"'} - {"GenreId"}
             if exp.to_identifier(name, quoted=True).sql() not in table
         )
-    assert duckdb.sql(f"SELECT {text} FROM (SELECT {table})").fetchall() == [(7,)]
+    with duckdb.connect() as con:  # not the connection that all tests of a process share
+        assert con.execute(f"SELECT {text} FROM (SELECT {table})").fetchall() == [(7,)]
 
 
 @pytest.mark.parametrize("role", ["use", "in", "describe", "set"])

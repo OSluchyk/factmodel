@@ -301,6 +301,41 @@ def _parenthesise_search_values(tree: exp.Expr) -> None:
                 _parenthesise(search)
 
 
+# The operators that the neutral dialect gives the rank of ``||``.
+BITWISE = (
+    exp.BitwiseAnd,
+    exp.BitwiseOr,
+    exp.BitwiseXor,
+    exp.BitwiseLeftShift,
+    exp.BitwiseRightShift,
+)
+
+
+def _parenthesise_bitwise_arguments(tree: exp.Expr) -> None:
+    """For PostgreSQL, keep a bitwise operation that is an argument of ``CONCAT`` one operand.
+
+    sqlglot writes ``CONCAT(a, b & c)`` as ``a || b & c``. PostgreSQL gives these operators one
+    rank, read from the left, so it would join ``a`` and ``b`` first. A call with one argument is
+    written as that argument, which can stand after a ``||`` too."""
+    for call in tree.find_all(exp.Concat):
+        for argument in list(call.expressions):
+            if isinstance(argument, BITWISE):
+                _parenthesise(argument)
+
+
+def _parenthesise_joins_before_bitwise(tree: exp.Expr) -> None:
+    """For DuckDB, keep a text join that is the left side of a bitwise operation one operand.
+
+    In a layer ``a || b & c`` is ``(a || b) & c``. DuckDB binds ``&``, ``|``, ``<<`` and ``>>``
+    tighter than ``||``. An exclusive or is written as a call there and needs nothing."""
+    for operation in list(tree.find_all(*BITWISE)):
+        side = operation.this
+        while isinstance(side, exp.Concat) and len(side.expressions) == 1:
+            side = side.expressions[0]  # written as its argument
+        if isinstance(side, exp.DPipe | exp.Concat) and not isinstance(operation, exp.BitwiseXor):
+            _parenthesise(operation.this)
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     tree = tree.copy()
     _parenthesise_search_values(tree)
@@ -309,6 +344,9 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _parenthesise_matches(tree)
     elif dialect == "postgres":
         _replace_every_match(tree)
+        _parenthesise_bitwise_arguments(tree)
+    elif dialect == "duckdb":
+        _parenthesise_joins_before_bitwise(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

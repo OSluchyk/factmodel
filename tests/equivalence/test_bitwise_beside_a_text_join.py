@@ -1,0 +1,192 @@
+"""A text join beside a bitwise operation keeps its reading on PostgreSQL and DuckDB.
+
+The neutral dialect gives ``||`` and the bitwise operators one rank, read from the left, and an
+argument of ``CONCAT`` is one operand. PostgreSQL reads the operators the same way, but sqlglot
+writes ``CONCAT`` as ``||``. DuckDB binds a bitwise operator tighter than ``||``. What each text has
+to give is what the same tree gives on the same engine with parentheses around every operation.
+"""
+
+import os
+import sqlite3
+from typing import Any
+
+import duckdb
+import psycopg
+import pytest
+from sqlglot import exp
+
+from factmodel.equivalence import compare
+
+PG_DSN = os.environ.get("FACT_PG_DSN")
+ENGINES = [
+    "duckdb",
+    pytest.param("postgres", marks=pytest.mark.skipif(not PG_DSN, reason="needs FACT_PG_DSN")),
+]
+ROWS = "(SELECT 'abc' AS s, '7' AS t, 2 AS i, 5 AS j, 3 AS k) AS item"
+REFUSED = "refused"
+
+# a bitwise operation is an argument of CONCAT: PostgreSQL refused these
+ARGUMENTS: dict[str, tuple[str, Any]] = {
+    "and": ("CONCAT(item.s, item.i & 3)", "abc2"),
+    "or": ("CONCAT(item.s, item.i | 1)", "abc3"),
+    "left shift": ("CONCAT(item.s, item.i << 3)", "abc16"),
+    "right shift": ("CONCAT(item.s, item.j >> 1)", "abc2"),
+    "exclusive or": ("CONCAT(item.s, item.i ^ 3)", "abc1"),
+    "in the middle": ("CONCAT(item.s, item.i & 3, item.t)", "abc27"),
+    "at the end of three": ("CONCAT(item.s, item.t, item.j | 2)", "abc77"),
+    "two operators": ("CONCAT(item.s, item.i & 3 | 1)", "abc3"),
+    "with arithmetic": ("CONCAT(item.s, item.i & 3 + 1)", "abc0"),
+    "with a minus": ("CONCAT(item.s, -item.i & 3)", "abc2"),
+    "in a nested call": ("CONCAT(item.s, CONCAT(item.t, item.i & 3))", "abc72"),
+    "in a nested call of one": ("CONCAT(item.s, CONCAT(item.i & 3))", "abc2"),
+    "call after a join": ("item.t || CONCAT(item.i & 3, item.s)", "72abc"),
+    "call of one after a join": ("item.t || CONCAT(item.i & 3)", "72"),
+    "call before a join": ("CONCAT(item.s, item.i & 3) || item.t", "abc27"),
+    "null": ("CONCAT(item.s, NULL & 3)", None),
+    "in a function": ("LENGTH(CONCAT(item.s, item.i & 3))", 4),
+    "in a case": ("CASE WHEN item.i = 2 THEN CONCAT(item.s, item.i & 3) END", "abc2"),
+    "in an aggregate": ("SUM(LENGTH(CONCAT(item.s, item.i & 3)))", 4),
+    "bit strings": ("CONCAT(item.s, CAST('11' AS BIT(2)) & CAST('01' AS BIT(2)))", "abc01"),
+}
+# a bitwise operator stands after a text join: DuckDB gave these a value
+AFTER_A_JOIN = {
+    "and": "item.s || item.i & 3",
+    "or": "item.s || item.i | 1",
+    "left shift": "item.s || item.i << 3",
+    "right shift": "item.s || item.i >> 1",
+    "before another join": "item.t || item.i & 3 || item.t",
+    "after another operation": "item.i & 3 || item.t || item.i & 3",
+    "after arithmetic": "item.s || item.i + 1 & 3",
+    "before another operator": "item.s || item.i & item.j << 1",
+    "after a call": "CONCAT(item.s, item.i) & 3",
+    "shift after a call": "CONCAT(item.s, item.i) >> 1",
+    "after a call of one": "CONCAT(item.s || item.i) & 3",
+    "both boundaries": "CONCAT(item.s, item.i & 3) & item.j",
+    "beside a comparison": "item.s || item.i & 3 = 'abc2'",
+    "beside like": "item.s || item.i & 3 LIKE 'abc%'",
+    "in a function": "LENGTH(item.s || item.i & 3)",
+}
+# these had their reading before, and keep it
+CONTROLS: dict[str, tuple[str, Any]] = {
+    "operation before a join": ("item.i & 3 || item.t", "27"),
+    "first argument": ("CONCAT(item.i & 3, item.s)", "2abc"),
+    "operand in parentheses": ("item.s || (item.i & 3)", "abc2"),
+    "join in parentheses": ("(item.s || item.i) & 3", REFUSED),
+    "exclusive or after a join": ("item.s || item.i ^ 3", REFUSED),
+    "with a separator": ("CONCAT_WS('-', item.s, item.i & 3)", "abc-2"),
+    "arithmetic": ("item.s || item.i + 1", "abc3"),
+    "one argument": ("CONCAT(item.i & 3)", 2),
+    "no join": ("item.j | item.i & item.k", 3),
+}
+# a text with a CTE, a subquery or a condition of its own
+ARGUMENT_QUERIES: dict[str, tuple[str, Any]] = {
+    "in a condition": (
+        f"SELECT COUNT(*) FROM {ROWS} WHERE CONCAT(item.s, item.i & 3) = 'abc2'",
+        1,
+    ),
+    "in a cte": (
+        f"WITH c AS (SELECT CONCAT(item.s, item.i & 3) AS v FROM {ROWS}) SELECT c.v FROM c",
+        "abc2",
+    ),
+    "in a subquery": (
+        f"SELECT q.v FROM (SELECT CONCAT(item.s, item.i << 3) AS v FROM {ROWS}) AS q",
+        "abc16",
+    ),
+}
+AFTER_A_JOIN_QUERIES = {
+    "in a condition": f"SELECT COUNT(*) FROM {ROWS} WHERE item.s || item.i & 3 = 'abc2'",
+    "in a cte": f"WITH c AS (SELECT item.s || item.i >> 1 AS v FROM {ROWS}) SELECT c.v FROM c",
+}
+
+
+def _select(expression: str) -> str:
+    return f"SELECT {expression} AS v FROM {ROWS}"
+
+
+ARGUMENTS_IN_QUERIES = {
+    name: (_select(expression), value) for name, (expression, value) in ARGUMENTS.items()
+} | {f"query {name}": case for name, case in ARGUMENT_QUERIES.items()}
+JOINS_IN_QUERIES = {name: _select(expression) for name, expression in AFTER_A_JOIN.items()} | {
+    f"query {name}": query for name, query in AFTER_A_JOIN_QUERIES.items()
+}
+
+
+def _grouped(tree: exp.Expr) -> exp.Expr:
+    """The same tree with parentheses around every operation and every ``CONCAT``."""
+    tree = tree.copy()
+    kinds = (exp.Binary, exp.Unary, exp.Concat)
+    for node in reversed([n for n in tree.find_all(*kinds) if not isinstance(n, exp.Dot)]):
+        if not isinstance(node, exp.Paren) and not isinstance(node.parent, exp.Paren):
+            node.replace(exp.Paren(this=node.copy()))
+    return tree
+
+
+def _outcome(engine: str, text: str) -> tuple[Any, str]:
+    """The value and no message, or ``REFUSED`` and the first line of the message."""
+    try:
+        if engine == "duckdb":
+            with duckdb.connect() as con:
+                row = con.execute(text).fetchone()
+        else:
+            assert PG_DSN is not None
+            with psycopg.connect(PG_DSN) as pg:
+                row = pg.execute(text).fetchone()  # type: ignore[call-overload]
+    except (duckdb.Error, psycopg.Error) as error:
+        return REFUSED, str(error).splitlines()[0]
+    assert row is not None
+    return row[0], ""
+
+
+def _check(engine: str, query: str, value: Any) -> None:
+    tree = compare.bind(query, {})
+    before = tree.sql()
+    got = _outcome(engine, compare.render(tree, engine))
+    assert tree.sql() == before
+    assert got == _outcome(engine, compare.render(_grouped(tree), engine))
+    assert (type(got[0]), got[0]) == (type(value), value)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", ARGUMENTS_IN_QUERIES)
+def test_a_bitwise_argument_of_concat_is_one_operand(name: str, engine: str) -> None:
+    _check(engine, *ARGUMENTS_IN_QUERIES[name])
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", JOINS_IN_QUERIES)
+def test_a_text_join_is_the_left_side_of_a_bitwise_operator(name: str, engine: str) -> None:
+    _check(engine, JOINS_IN_QUERIES[name], REFUSED)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", CONTROLS)
+def test_the_rest_keeps_its_outcome(name: str, engine: str) -> None:
+    expression, value = CONTROLS[name]
+    _check(engine, _select(expression), value)
+
+
+@pytest.mark.parametrize("expression", ["item.s || NULL & 3", "(item.s || NULL) & 3"])
+def test_a_join_with_null_stays_null_on_duckdb(expression: str) -> None:
+    _check("duckdb", _select(expression), None)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_blob_keeps_the_outcome_of_each_engine(engine: str) -> None:
+    value = "ab2" if engine == "duckdb" else REFUSED
+    _check(engine, _select("CONCAT(CAST('ab' AS BLOB), item.i & 3)"), value)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "expression", ["item.i & CONCAT(item.s, item.t)", "CONCAT(item.s, item.i = 2)"]
+)
+def test_a_form_left_alone_is_still_refused(expression: str, engine: str) -> None:
+    text = compare.render(compare.bind(_select(expression), {}), engine)
+    assert _outcome(engine, text)[0] == REFUSED
+
+
+@pytest.mark.parametrize("expression", ["CONCAT(item.s, item.i & 3)", "item.s || item.i & 3"])
+def test_sqlite_gets_no_parentheses(expression: str) -> None:
+    text = compare.render(compare.bind(_select(expression), {}), "sqlite")
+    assert '"item"."s" || "item"."i" & 3' in text
+    assert sqlite3.connect(":memory:").execute(text).fetchall()

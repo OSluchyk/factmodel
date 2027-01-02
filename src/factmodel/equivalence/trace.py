@@ -1492,17 +1492,27 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
 def _without_four_parts(layer: Layer, model: Model) -> Layer:
     """The layer with each rule of ``ruled_entities`` that names its table by all four parts
     written without that name. Not where the name may mean something else in the model: another
-    entity has a table with the same last part, or a field is named like one of the parts."""
+    entity has a table with the same last part, or a field or a column is named like one of the
+    parts."""
+    named = {
+        item.entity: entity.physical_name.lower().split(".")
+        for item in ruled_entities(layer)
+        if (entity := model.entities.get(item.entity)) is not None
+    }
+    if not any(len(table) == by_role.FOUR_PARTS for table in named.values()):
+        return layer
     last = Counter(e.physical_name.lower().split(".")[-1] for e in model.entities.values())
-    fields = {f.name.lower() for e in model.entities.values() for f in e.fields}
-    ruled = {item.entity for item in ruled_entities(layer)}
+    # the column of a nested field is the first name of its path
+    fields = {
+        name.lower()
+        for e in model.entities.values()
+        for f in e.fields
+        for name in (f.name, (f.path or f.name).split(".")[0])
+    }
 
     def bare(item: LayerEntity) -> LayerEntity:
-        entity = model.entities.get(item.entity)
-        if entity is None or item.entity not in ruled:
-            return item
-        table = entity.physical_name.lower().split(".")
-        if last[table[-1]] > 1 or fields & set(table):
+        table = named.get(item.entity, [])
+        if len(table) != by_role.FOUR_PARTS or last[table[-1]] > 1 or fields & set(table):
             return item
         rule = by_role.without_table(item.current_row_rule or "", table)
         return item.model_copy(update={"current_row_rule": rule})

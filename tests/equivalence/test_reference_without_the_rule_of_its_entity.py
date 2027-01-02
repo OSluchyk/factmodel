@@ -301,6 +301,10 @@ IN_FOUR_PARTS = {
         f"dbo.f({FOUR}.valid_to, 'a.b') IS NULL OR CAST({FOUR}.valid_to AS DATE) > '2026-01-01'",
         "dbo.f(valid_to, 'a.b') IS NULL OR CAST(valid_to AS DATE) > '2026-01-01'",
     ),
+    "beside the same names as fields": (
+        f"{FOUR}.valid_to IS NULL AND f(srv, lake, dwh, dim_person, sk) = 1",
+        f"{RULE} AND f(srv, lake, dwh, dim_person, sk) = 1",
+    ),
     "the field alone": (f"{FOUR}.valid_to", "valid_to"),
     "named like a word of SQL": (f"{FOUR}.current_date IS NULL", '"current_date" IS NULL'),
 }
@@ -313,7 +317,7 @@ def test_a_rule_with_all_four_parts_of_its_table_is_read_as_with_none(
     """Each reference is read as it is written, and gives what it gives with the bare rule."""
     full, bare = IN_FOUR_PARTS[label]
     written, expected = _four_parts(tmp_path / "full", full), _four_parts(tmp_path / "bare", bare)
-    if "current_date" not in bare:  # no field of person
+    if "current_date" not in bare and "srv" not in bare:  # no fields of person
         assert _asked(f"SELECT COUNT(*) FROM person WHERE {bare}", *written) == ((), ())
     conditions = [
         *("valid_to IS NULL", "valid_to IS NOT NULL", "sk > 1", "srv > 1", "dim_person > 1"),
@@ -353,7 +357,7 @@ def test_a_column_named_like_a_part_of_the_table_is_no_field_of_the_rule(tmp_pat
         ("oth.lake.dwh.dim_person.valid_to IS NULL", RULE),
         (f"{FOUR}.valid_to.x IS NULL", RULE),
         (f"{FOUR}.valid_to IS NULL AND {FOUR}.meta.x IS NULL", f"{RULE} AND meta.x IS NULL"),
-        (f"{FOUR}.valid_to IS NULL AND (meta).x IS NULL", f"{RULE} AND (meta).x IS NULL"),
+        (f"({FOUR}.valid_to).x IS NULL", "(person.valid_to).x IS NULL"),
         (f"{FOUR}.valid_to IS NULL AND person.valid_from IS NOT NULL", BOTH.format(t="")),
         (f"{FOUR}.valid_to IS NULL AND {THREE}.valid_from IS NOT NULL", BOTH.format(t="")),
         (f"{FOUR}.valid_to IS NULL AND EXISTS (SELECT 1)", f"{RULE} AND EXISTS (SELECT 1)"),
@@ -379,8 +383,30 @@ def test_a_rule_with_four_parts_that_may_mean_something_else_stays_unverified(
     assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
 
 
-def test_every_field_of_the_table_is_no_field_of_the_rule() -> None:
-    for rule in (f"{FOUR}.* IS NULL", f"{FOUR}.{RULE} AND COUNT({FOUR}.*) > 1", f"{FOUR}.{RULE} ("):
+def test_a_rule_with_four_parts_that_may_be_a_nested_field_stays_unverified(
+    tmp_path: Path,
+) -> None:
+    layer, model = _four_parts(tmp_path / "m", f"{FOUR}.{RULE}")
+    query = "SELECT COUNT(*) FROM person WHERE person.valid_to IS NULL"
+    assert _asked(query, layer, model) == ((), ())
+    person = model.entities["person"]
+    nested = person.fields[0].model_copy(update={"name": "x", "path": "srv.x"})
+    person.fields.append(nested)
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+def test_a_rule_the_parser_fails_on_stays_as_it_is(tmp_path: Path) -> None:
+    """The reference does not parse, and that is said before the rule is asked for."""
+    name = "desc.lake.dwh.dim_person"  # the parser takes ``desc`` for DESCRIBE, without end
+    layer, model = _four_parts(tmp_path / "m", f"{name}.{RULE}", name=name)
+    found = tracing.trace("SELECT FROM WHERE (", layer, model)
+    assert not found.parsed
+    assert len(found.entity_rule_unverified) == 1
+
+
+def test_every_field_of_the_table_or_a_type_is_no_field_of_the_rule() -> None:
+    in_a_type = f"{FOUR}.{RULE} AND CAST(sk AS {FOUR}.sk) = 1"
+    for rule in (f"{FOUR}.* IS NULL", f"{FOUR}.{RULE} AND COUNT({FOUR}.*) > 1", in_a_type):
         assert by_role.without_table(rule, FOUR.split(".")) == rule
 
 

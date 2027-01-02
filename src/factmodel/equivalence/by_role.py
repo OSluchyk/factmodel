@@ -277,14 +277,12 @@ def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
 def without_table(rule: str, table: list[str]) -> str:
     """A rule with no name of its table before its fields, where that name has the four parts
     ``table``, in lower case: ``srv.lake.dwh.person.valid_to`` is the field ``valid_to``. The
-    parser reads five names as a path below a column. A rule with a subquery, a path, or a field
-    under any other name stays as it is. A field is put in quotes, so that one named like a word
-    of SQL stays a field."""
-    if len(table) != FOUR_PARTS:
-        return rule
+    parser reads five names as a path below a column. A rule with a subquery, a path written with
+    points below a field, or a field under any other name stays as it is, and so does one that
+    does not parse. A field is put in quotes, so that one named like a word of SQL stays a field."""
     try:
         tree, tokens = sqlglot.parse_one(rule), sqlglot.tokenize(rule)
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+    except Exception:  # whatever the parser fails with: what asks for the rule says so
         return rule
     named = {id(dot.this) for dot in tree.find_all(exp.Dot) if _is_field_of(dot, table)}
     if (

@@ -158,6 +158,13 @@ def test_backslashes_in_a_bound_key(db: duckdb.DuckDBPyConnection) -> None:
     "argument",
     [
         "VALUES ('$.b')",
+        "ARRAY('$.b' ORDER BY 1)",
+        "STRUCT('$.b' ORDER BY 1)",
+        "LIST('$.b' LIMIT 1)",
+        "FIRST('$.b' HAVING MAX 1)",
+        "LISTAGG('$.b' LIMIT 1)",
+        "ARRAY(DISTINCT '$.b')",
+        "JSON_OBJECT('a', 1 NULL ON NULL)",
         "('$.b' AS k)",
         "ANY (SELECT 'b')",
         "CONCAT('$.', 'b' ORDER BY 1)",
@@ -192,3 +199,28 @@ def test_struct_and_aggregate_arguments(db: duckdb.DuckDBPyConnection) -> None:
                     JSON_EXTRACT(TO_JSON(LIST(j ORDER BY j)), '$[0]', '$[1]')
              FROM (VALUES (2), (1)) AS t(j)"""
     assert db.execute(_render(sql)).fetchone() == (["1", "2"], ["1", "2"])
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        f"CASE WHEN EXISTS (SELECT 1) THEN {DOC} END",
+        f"(SELECT {DOC} WHERE EXISTS (VALUES (1)))",
+        f"IF(EXISTS (SELECT 1 UNION SELECT 2), {DOC}, NULL)",
+    ],
+)
+def test_query_in_the_document(db: duckdb.DuckDBPyConnection, document: str) -> None:
+    sql = f"SELECT JSON_EXTRACT({document}, '$.a', '$.b')"
+    assert db.execute(_render(sql)).fetchone() == (["4", "5"],)
+
+
+def test_query_in_a_path(db: duckdb.DuckDBPyConnection) -> None:
+    path = "CASE WHEN EXISTS (SELECT 1) THEN '$.b' END"
+    with pytest.raises(duckdb.BinderException, match="constant"):
+        db.execute(_render(f"SELECT JSON_EXTRACT({DOC}, '$.a', {path})"))
+
+
+@pytest.mark.parametrize("source", ["SELECT 1 UNION ALL SELECT 2", "VALUES (1), (2)"])
+def test_array_of_query_results(db: duckdb.DuckDBPyConnection, source: str) -> None:
+    sql = f"SELECT JSON_EXTRACT(TO_JSON(ARRAY({source})), '$[0]', '$[1]')"
+    assert db.execute(_render(sql)).fetchone() == (["1", "2"],)

@@ -310,10 +310,18 @@ def _multiple_paths(node: exp.Expr) -> bool:
     return isinstance(node, exp.JSONExtract) and bool(node.expressions)
 
 
-def _check_scalar(arg: exp.Expr) -> None:
-    """A function argument can include a clause that is not a value in a list or an
-    operand when a scalar function such as CONCAT is written as an operator. A subquery
-    has its own parentheses and may have its own clauses."""
+def _check_argument(function: exp.Func, arg: exp.Expr) -> None:
+    """Check the position of a clause before it becomes a list element or an operand.
+    For example, ORDER BY is valid in LIST but not in a list literal or CONCAT."""
+    if isinstance(arg, exp.Order | exp.Distinct) and isinstance(
+        function, exp.AggFunc | exp.List | exp.Anonymous
+    ):
+        return
+    if isinstance(arg, exp.PropertyEQ | exp.Kwarg) and isinstance(function, exp.Anonymous):
+        return
+    if isinstance(arg, exp.PropertyEQ) and isinstance(function, exp.Struct):
+        return
+    # A parenthesised query (Subquery) can stand on its own as a scalar.
     while isinstance(arg, exp.Paren):
         arg = arg.this
     if isinstance(
@@ -348,23 +356,34 @@ def _duckdb_extract(call: exp.Expr, dialect: str) -> exp.Expr:
         elif isinstance(node, exp.JSONPathWildcard) and isinstance(node.parent, exp.JSONPath):
             # A bare wildcard would become part of the preceding key.
             raise UnsupportedJSONPath("unsupported JSON path in DuckDB JSON_EXTRACT list")
-        elif _multiple_paths(node):
-            paths = [node.expression, *node.expressions]
-            for arg in (node.this, *paths):
-                _check_scalar(arg)
-            extract = exp.Anonymous(
-                this="JSON_EXTRACT", expressions=[node.this, exp.Array(expressions=paths)]
-            )
-            if node is call:
-                call = extract
-            else:
-                node.replace(extract)
-        elif isinstance(node, exp.Func) and not isinstance(
-            node, exp.AggFunc | exp.Anonymous | exp.List | exp.Struct | exp.Array
+        elif isinstance(node, exp.Exists):
+            continue  # EXISTS takes a query.
+        elif (
+            isinstance(node, exp.Array)
+            and len(node.expressions) == 1
+            and isinstance(node.expressions[0], exp.Select | exp.SetOperation | exp.Values)
         ):
-            # Aggregates can order their inputs, and constructors can name their fields.
+            # Write ARRAY(VALUES ...) as a query too. [VALUES ...] is not a list literal.
+            node.replace(exp.Anonymous(this="ARRAY", expressions=node.expressions))
+        elif isinstance(node, exp.Func):
+            if isinstance(node, exp.JSONObject) and (
+                node.args.get("null_handling")
+                or node.args.get("unique_keys") is not None
+                or node.args.get("return_type")
+                or node.args.get("encoding")
+            ):
+                raise UnsupportedJSONPath(
+                    "unsupported JSON_OBJECT clause in DuckDB JSON_EXTRACT list"
+                )
             for child in node.iter_expressions():
-                _check_scalar(child)
+                _check_argument(node, child)
+            if _multiple_paths(node):
+                paths = exp.Array(expressions=[node.expression, *node.expressions])
+                extract = exp.Anonymous(this="JSON_EXTRACT", expressions=[node.this, paths])
+                if node is call:
+                    call = extract
+                else:
+                    node.replace(extract)
 
     # A warning can mean a lost slice or an omitted argument deep inside a path expression.
     # Require the full translation here, without changing the handling of unrelated SQL.

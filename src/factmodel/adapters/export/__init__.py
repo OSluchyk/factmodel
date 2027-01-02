@@ -59,9 +59,10 @@ A foreign key that the views, or ``IMPORTED_KEYS`` of Snowflake, list and a tabl
 is listed under ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose own columns
 or target columns are not found, and both keys of a name used twice in one schema with two targets
 (the views do not say which target belongs to which table, so neither is held). ``IMPORTED_KEYS``
-gives the columns and the target of each key, so neither holds for a key it gives: that one is
-listed when its target stands in another schema or database or is no object of the export, or
-when its rows name two targets.
+gives the columns and the target of each key, so neither holds for a key it gives. That one is
+listed, unless the views give it with its columns, when the file names another schema or database
+for its target than for its table, when its target is no object of the export, or when its rows
+name two targets.
 
 A primary or unique key the views list that a table does not hold is listed under
 ``extensions.declared_keys_not_read`` in the same form: ``TABLE_CONSTRAINTS`` names it, and
@@ -356,8 +357,7 @@ def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[tuple[str, 
     to it from a file of its engine, that the table does not hold, as
     ``<table>.<constraint>``, each list with its name under ``extensions``. A foreign key: a
     name used twice in one schema with two targets, or a key whose own columns or target columns
-    are not found, or a target that the file of the engine does not make clear. A primary or
-    unique key: one whose columns the views do not give. Sorted, each
+    are not found, or whose target the flavour does not take. A primary or unique key: one whose columns the views do not give. Sorted, each
     once."""
     held = {
         (o["name"], k["name"], k["constraint_type"])

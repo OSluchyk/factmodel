@@ -395,6 +395,8 @@ def test_the_databases_of_all_files_are_one_set(tmp_path: Path) -> None:
     # also when TABLES names no database
     views["TABLES"] = _views("TABLES")["TABLES"]
     assert _keys(_read(tmp_path, views, "DB.S")) == {**PRIMARY, **FOREIGN}
+    only = {view: views[view] for view in ("TABLES", "COLUMNS", "UNIQUE_KEYS")}
+    assert _keys(_read(tmp_path, only, "DB.S")) == {}
 
 
 # --- what stops the read -----------------------------------------------------------------

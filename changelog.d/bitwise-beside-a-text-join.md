@@ -7,4 +7,4 @@
   - On both engines `CONCAT` of two or more arguments with such an operation is one operand wherever it stands. DuckDB read `a * CONCAT(b, c & d)` as `(a * b) || (c & d)`. Now it multiplies by the joined text, which both engines refuse for a number and a text.
   - The next result of an item with such an expression can differ from the accepted one. `accepted.json` changes only when you accept the new result.
 
-  The text for SQLite does not change. A `CONCAT` of one argument, and one that joins no bitwise operation, are written as before.
+  The text for SQLite does not change.

@@ -45,6 +45,7 @@ ARGUMENTS: dict[str, tuple[str, Any]] = {
     "in a function": ("LENGTH(CONCAT(item.s, item.i & 3))", 4),
     "in a case": ("CASE WHEN item.i = 2 THEN CONCAT(item.s, item.i & 3) END", "abc2"),
     "in an aggregate": ("SUM(LENGTH(CONCAT(item.s, item.i & 3)))", 4),
+    "in a call of one after a join": ("CONCAT(item.s, item.t || CONCAT(item.i & 3))", "abc72"),
     "before a join in the argument": ("CONCAT(item.s, item.i & 3 || item.t)", "abc27"),
     "before a collation": ('CONCAT(item.s, item.i & 3) COLLATE "C"', "abc2"),
     "bit strings": ("CONCAT(item.s, CAST('11' AS BIT(2)) & CAST('01' AS BIT(2)))", "abc01"),
@@ -58,6 +59,11 @@ ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
     "right side of a bitwise operator": ("item.j & CONCAT(item.i & 3, '0')", REFUSED, REFUSED),
     "call in a call of one, multiplied": (
         "CONCAT(CONCAT(item.t, item.i & 3)) * 2",
+        REFUSED,
+        REFUSED,
+    ),
+    "deep in the second argument": (
+        "item.j + CONCAT('1', item.t || CONCAT(item.t, item.i & 3))",
         REFUSED,
         REFUSED,
     ),
@@ -192,6 +198,29 @@ def test_a_text_join_is_the_left_side_of_a_bitwise_operator(name: str, engine: s
 def test_the_rest_keeps_its_outcome(name: str, engine: str) -> None:
     expression, value = CONTROLS[name]
     _check(engine, _select(expression), value)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "value"),
+    [
+        ("CONCAT(item.i & 3, '-', CONCAT(item.j, item.k))", "2-53"),
+        ("CONCAT(item.i & 3, '-', item.j || item.k)", "2-53"),
+        ("CONCAT(CONCAT(item.i & 3, item.s), item.j || item.k)", "2abc53"),
+    ],
+)
+def test_two_numbers_joined_after_a_first_operation_keep_their_value(
+    expression: str, value: str, engine: str
+) -> None:
+    """PostgreSQL has no ``||`` for two numbers, so the text may not group them."""
+    text = compare.render(compare.bind(_select(expression), {}), engine)
+    assert _outcome(engine, text) == (value, "")
+
+
+@pytest.mark.parametrize("engine", ["duckdb", "postgres"])
+def test_concat_ws_keeps_its_text(engine: str) -> None:
+    tree = compare.bind(_select("CONCAT_WS('-', item.s, item.i & 3)"), {})
+    assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
 
 
 @pytest.mark.parametrize("expression", ["item.s || NULL & 3", "(item.s || NULL) & 3"])

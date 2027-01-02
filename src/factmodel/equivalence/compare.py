@@ -315,34 +315,43 @@ def _is_concat(node: exp.Expr | None) -> bool:
     return isinstance(node, exp.Concat) and not isinstance(node, exp.ConcatWs)
 
 
-def _joins_a_bitwise(node: exp.Expr) -> bool:
-    """Whether a bitwise operation is the node or an operand of its ``||`` and ``CONCAT``, with no
-    parentheses or other call between."""
+def _joined(node: exp.Expr) -> list[exp.Expr]:
+    """What the ``||`` and ``CONCAT`` in a node join, from the left, with no parentheses or other
+    call between: ``a``, ``b`` and ``c & d`` for ``CONCAT(a, b || CONCAT(c & d))``."""
+    joined = []
     parts = [node]
     while parts:
         part = parts.pop()
-        if isinstance(part, BITWISE):
-            return True
         if _is_concat(part):
-            parts.extend(part.expressions)
+            parts.extend(reversed(part.expressions))
         elif isinstance(part, exp.DPipe):
-            parts.extend((part.this, part.expression))
-    return False
+            parts.extend((part.expression, part.this))
+        else:
+            joined.append(part)
+    return joined
 
 
 def _parenthesise_concats_of_bitwise(tree: exp.Expr) -> None:
-    """Keep a ``CONCAT`` that joins a bitwise operation, and each of its arguments, one operand.
+    """Keep a ``CONCAT`` that joins a bitwise operation, and that operation, one operand.
 
     sqlglot writes ``CONCAT(a, b & c)`` as ``a || b & c``, and PostgreSQL gives these operators one
     rank, read from the left. The call gets its parentheses wherever it stands: what sqlglot
-    writes around it cannot be told from the tree, as ``SAFE_DIVIDE`` becomes a ``/``. An argument
+    writes around it cannot be told from the tree, as ``SAFE_DIVIDE`` becomes a ``/``.
+
+    A ``||`` or ``CONCAT`` in an argument gets them too, unless the operation stands first: that
+    text was read right, and PostgreSQL joins two numbers after a text but not alone. An argument
     that is another operation is left as it is, and so is a call with one argument."""
-    for call in list(tree.find_all(exp.Concat)):
-        if not _is_concat(call) or len(call.expressions) < 2 or not _joins_a_bitwise(call):
+    calls = [call for call in tree.find_all(exp.Concat) if _is_concat(call)]
+    for call, joined in [(call, _joined(call)) for call in calls if len(call.expressions) > 1]:
+        operations = [part for part in joined if isinstance(part, BITWISE)]
+        if not operations:
             continue
-        for argument in list(call.expressions):
-            if isinstance(argument, (*BITWISE, exp.DPipe)) or _is_concat(argument):
-                _parenthesise(argument)
+        for operation in operations:
+            _parenthesise(operation)
+        if any(operation is not joined[0] for operation in operations):
+            for argument in list(call.expressions):
+                if isinstance(argument, exp.DPipe) or _is_concat(argument):
+                    _parenthesise(argument)
         _parenthesise(call)
 
 

@@ -291,12 +291,19 @@ STATEMENTS: dict[str, list[str]] = {
     "its own columns are not, as in an export without `KEY_COLUMN_USAGE`": [
         f"{LISTED}::test_a_primary_or_unique_key_without_its_columns_is_listed"
     ],
-    "(of Snowflake: without `IMPORTED_KEYS`)": [
+    "There a key of a table is listed when no file gives its columns": [
         f"{SHOWN}::test_a_folder_with_some_of_the_files_lists_the_other_keys"
     ],
-    "its target stands in another schema or database, when the export does not list its target, "
-    "or when its rows name two targets": [
-        f"{SHOWN}::test_a_foreign_key_without_a_clear_target_is_listed"
+    "when that file names another schema or database for its target than for its table, when the "
+    "export does not list its target, or when its rows name two targets": [
+        f"{SHOWN}::test_a_foreign_key_without_a_clear_target_is_listed",
+        f"{SHOWN}::test_a_foreign_key_to_a_table_beside_it_is_held",
+    ],
+    "gives the columns and the target of each key in the file `IMPORTED_KEYS`": [
+        f"{SHOWN}::test_one_name_on_two_tables_is_two_keys"
+    ],
+    "Export the key columns where the engine has that view or, for Snowflake, those files": [
+        f"{SHOWN}::test_the_text_ends_with_the_three_commands"
     ],
     "there the file `PRIMARY_KEYS` or `UNIQUE_KEYS` is not there or does not give the key": [
         f"{SHOWN}::test_a_folder_with_some_of_the_files_lists_the_other_keys"

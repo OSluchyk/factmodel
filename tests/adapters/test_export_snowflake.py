@@ -147,7 +147,8 @@ def test_the_header_says_where_the_keys_come_from() -> None:
         "A SHOW command returns at most 10,000 rows",
         "A key whose columns the folder does not give is listed under extensions.keys_not_read "
         "(foreign keys) or extensions.declared_keys_not_read (primary and unique keys).",
-        "are read from documents of Snowflake and were not run.",
+        "are read from documents of Snowflake and from its public dialect of SQLAlchemy, and were "
+        "not run.",
     ):
         assert words in told
     assert "snapshot holds no" not in told
@@ -259,6 +260,7 @@ def test_a_foreign_key_to_a_table_beside_it_is_held(tmp_path: Path) -> None:
         _imported("FK_NEW"),
         _imported("FK_SELF", pk_table_name="PP", pk_column_name="B"),
         _imported("FK_NO_PLACE", pk_schema_name="", pk_database_name=""),
+        _imported("FK_HALF", fk_schema_name="", fk_database_name="", pk_schema_name="S2"),
         _imported("FK_OUT", pk_schema_name="S2"),
     ]
     snap = _read(tmp_path, views, None)
@@ -266,8 +268,49 @@ def test_a_foreign_key_to_a_table_beside_it_is_held(tmp_path: Path) -> None:
         "PP.FK_NEW": ("P", ["ID"]),
         "PP.FK_SELF": ("PP", ["B"]),
         "PP.FK_NO_PLACE": ("P", ["ID"]),
+        "PP.FK_HALF": ("P", ["ID"]),
     }
     assert snap.extensions == {KEYS_NOT_READ: ["PP.FK_OUT"]}
+
+
+def test_one_name_on_two_tables_is_two_keys(tmp_path: Path) -> None:
+    """The standard views alone do not say which target belongs to which table."""
+    views = _views(*VIEWS)
+    views["TABLE_CONSTRAINTS"] += [
+        {**views["TABLE_CONSTRAINTS"][0], "table_name": table, "constraint_type": "FOREIGN KEY"}
+        | {"constraint_name": "FK"}
+        for table in ("O", "PP")
+    ]
+    views["REFERENTIAL_CONSTRAINTS"] += [
+        {**views["REFERENTIAL_CONSTRAINTS"][0], "constraint_name": "FK"}
+        | {"unique_constraint_name": target}
+        for target in ("PK_P", "PK_O")
+    ]
+    listed = (_read(tmp_path, views).extensions or {})[KEYS_NOT_READ]
+    assert {"O.FK", "PP.FK"} <= set(listed)
+    views["IMPORTED_KEYS"] = [_imported("FK"), _imported("FK", fk_table_name="O")]
+    views["IMPORTED_KEYS"][0]["pk_table_name"] = "O"
+    snap = _read(tmp_path, views)
+    assert {name: key[2] for name, key in _keys(snap).items()} == {
+        "PP.FK": ("O", ["ID"]),
+        "O.FK": ("P", ["ID"]),
+    }
+
+
+def test_one_name_of_two_types_is_two_keys(tmp_path: Path) -> None:
+    views = _views("TABLES", "COLUMNS", "PRIMARY_KEYS")
+    row = {"table_schema": "S", "table_name": "P", "constraint_name": "PK_P"}
+    views["TABLE_CONSTRAINTS"] = [{**row, "constraint_type": "UNIQUE"}]
+    views["KEY_COLUMN_USAGE"] = [{**row, "column_name": "ID", "ordinal_position": "1"}]
+    (table,) = [o for o in _read(tmp_path, views).objects if o.name == "P"]
+    assert [k.constraint_type for k in table.constraints or []] == ["primary_key", "unique"]
+
+
+def test_an_empty_place_in_the_key_counts_as_the_first(tmp_path: Path) -> None:
+    views = _views("TABLES", "COLUMNS", "PRIMARY_KEYS")
+    for row in views["PRIMARY_KEYS"]:
+        row["key_sequence"] = {"A": "", "B": "1"}.get(row["column_name"], "1")
+    assert _keys(_read(tmp_path, views)) == PRIMARY
 
 
 def test_a_key_of_a_view_is_held_and_never_listed(tmp_path: Path) -> None:
@@ -349,6 +392,9 @@ def test_the_databases_of_all_files_are_one_set(tmp_path: Path) -> None:
     snap = _read(tmp_path, views, "DB.S")
     assert _keys(snap) == {**PRIMARY, **FOREIGN}
     assert (snap.extensions or {})[DECLARED_KEYS_NOT_READ] == ["OO.UQ_OO"]
+    # also when TABLES names no database
+    views["TABLES"] = _views("TABLES")["TABLES"]
+    assert _keys(_read(tmp_path, views, "DB.S")) == {**PRIMARY, **FOREIGN}
 
 
 # --- what stops the read -----------------------------------------------------------------
@@ -372,6 +418,25 @@ def _keys_of_any_engine(snap: Snapshot) -> int:
     return sum(len(o.constraints or []) for o in snap.objects)
 
 
+@pytest.mark.parametrize(("view", "column"), [(v, c) for v, names in NEEDED.items() for c in names])
+def test_a_csv_row_cut_before_a_column_stops_the_read(
+    tmp_path: Path, view: str, column: str
+) -> None:
+    folder = _folder(tmp_path / "export", _views("TABLES", "COLUMNS"))
+    names = [*(c for c in NEEDED[view] if c != column), column]
+    rows = [[row[c] for c in names] for row in _views(view)[view]]
+    src = source(adapter="export", engine="snowflake", location="S")
+    for cut in (False, True):
+        lines = [names, *rows[:-1], rows[-1][:-1] if cut else rows[-1]]
+        text = "".join(",".join(line) + "\n" for line in lines)
+        (folder / f"{view}.csv").write_text(text, encoding="utf-8")
+        if not cut:
+            ExportAdapter().read(folder, src, "2026-01-01")
+            continue
+        with pytest.raises(AdapterError, match=f"^{view}: a row has no column '{column}'"):
+            ExportAdapter().read(folder, src, "2026-01-01")
+
+
 def test_a_header_with_no_row_stops_nothing(tmp_path: Path) -> None:
     folder = _folder(tmp_path / "export", _views("TABLES", "COLUMNS"))
     for view in SHOW:
@@ -389,7 +454,9 @@ def test_a_file_as_long_as_a_show_result_can_be_stops_the_read(tmp_path: Path, v
     views[view] += [row] * (10_000 - len(views[view]))
     message = _stop(tmp_path, views)
     assert message.startswith(f"{view} has 10,000 rows")
-    views[view].pop()
+    views[view].append(row)
+    assert _stop(tmp_path, views).startswith(f"{view} has 10,001 rows")
+    del views[view][-2:]
     assert _keys(_read(tmp_path, views)) == ALL
 
 

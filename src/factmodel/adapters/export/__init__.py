@@ -58,9 +58,10 @@ schema they are a second catalog, and a location that names that of the table le
 A foreign key that the views, or ``IMPORTED_KEYS`` of Snowflake, list and a table does not hold
 is listed under ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose own columns
 or target columns are not found, and both keys of a name used twice in one schema with two targets
-(the views do not say which target belongs to which table, so neither is held). From
-``IMPORTED_KEYS``: a key whose target stands in another schema or database or is no object of the
-export, or whose rows name two targets.
+(the views do not say which target belongs to which table, so neither is held). ``IMPORTED_KEYS``
+gives the columns and the target of each key, so neither holds for a key it gives: that one is
+listed when its target stands in another schema or database or is no object of the export, or
+when its rows name two targets.
 
 A primary or unique key the views list that a table does not hold is listed under
 ``extensions.declared_keys_not_read`` in the same form: ``TABLE_CONSTRAINTS`` names it, and
@@ -150,9 +151,10 @@ def _text(path: Path) -> str:
     return path.read_bytes().removeprefix(BOM_UTF8).decode("utf-8")
 
 
-def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
+def read_rows(folder: Path, views: tuple[str, ...], short: tuple[str, ...] = ()) -> Rows:
     """Read the views present in ``folder``, each a CSV or JSON file in UTF-8, with or without a
-    byte order mark; keys of every row are lowercased."""
+    byte order mark; keys of every row are lowercased. A CSV row with fewer cells than the header
+    has None in the others; in the views of ``short`` it lacks those columns."""
     if not folder.is_dir():
         raise AdapterError(f"export folder {folder} does not exist")
     files = {p.stem.upper(): p for p in folder.iterdir() if p.suffix.lower() in (".csv", ".json")}
@@ -167,6 +169,8 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
             data = list(csv.DictReader(io.StringIO(_text(path), newline="")))
+            if view in short:
+                data = [{k: v for k, v in row.items() if v is not None} for row in data]
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:
@@ -348,10 +352,12 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
 
 
 def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
-    """The keys the views list for a table that the table does not hold, as
+    """The keys that ``TABLE_CONSTRAINTS`` of ``rows`` lists for a table, with those a flavour adds
+    to it from a file of its engine, that the table does not hold, as
     ``<table>.<constraint>``, each list with its name under ``extensions``. A foreign key: a
     name used twice in one schema with two targets, or a key whose own columns or target columns
-    are not found. A primary or unique key: one whose columns the views do not give. Sorted, each
+    are not found, or a target that the file of the engine does not make clear. A primary or
+    unique key: one whose columns the views do not give. Sorted, each
     once."""
     held = {
         (o["name"], k["name"], k["constraint_type"])
@@ -440,7 +446,8 @@ class ExportAdapter:
 
     def read(self, folder: Path, source: Source, taken_on: str | None = None) -> Snapshot:
         module = flavour(source.engine)
-        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS))
+        short = getattr(module, "SHORT_ROWS_LACK", ())
+        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS), short)
         return build(rows, source=source, taken_on=taken_on or today(), flavour_module=module)
 
     def export_sql(self, source: Source) -> str:

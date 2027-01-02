@@ -11,18 +11,21 @@ files read when present, each the result of one command, as ``.csv`` or ``.json`
   ``fk_schema_name``, ``fk_database_name``, ``pk_schema_name`` and ``pk_database_name``.
 
 The commands and their columns are read from documents of Snowflake and from the public Snowflake
-dialect of SQLAlchemy. They were not run on Snowflake.
+dialect of SQLAlchemy. ``schema_name`` and ``database_name`` of ``UNIQUE_KEYS``, and
+``fk_schema_name`` and ``fk_database_name``, are in neither: they are taken from the form of the
+others, and a file may lack them. Nothing was run on Snowflake.
 
-Two things stop the read with one line: a row of such a file without a column it needs, and a
-file of 10,000 rows or more. A ``SHOW`` command returns at most 10,000 rows, so such a result may
+Two things about one of these files stop the read with one line: a row without a column it needs,
+and 10,000 rows or more. A ``SHOW`` command returns at most 10,000 rows, so such a result may
 be cut in the middle of a key. Without the file its keys are not held, and those that
 ``TABLE_CONSTRAINTS`` names are listed.
 
-A row of another schema or database than the location names is not read. A foreign key is held
-when its target stands in the schema and the database of its table and is one object of the
-snapshot; another one is listed under ``extensions.keys_not_read``. A key that the standard views
-give with its columns is held as they give it. Snowflake does not enforce keys on standard
-tables: every key is ``enforced: false``.
+A row of another schema or database than the location names is not read, and two databases stop
+the read when the location names none. A foreign key is held when its target is one object of the
+snapshot and the file does not name another schema or database for it than for its table. One that
+is not held is listed under ``extensions.keys_not_read``, unless its object is a view. A key that
+the standard views give with its columns is held as they give it. Snowflake does not enforce keys
+on standard tables: every key is ``enforced: false``.
 """
 
 from typing import Any
@@ -39,6 +42,7 @@ DECLARED = {"PRIMARY_KEYS": "primary_key", "UNIQUE_KEYS": "unique"}
 IMPORTED = "IMPORTED_KEYS"
 EXTRA_VIEWS = (*DECLARED, IMPORTED)
 READS_CATALOG = True
+SHORT_ROWS_LACK = EXTRA_VIEWS
 EXPORT_NOTES = (
     "Snowflake has no view KEY_COLUMN_USAGE. The columns of the keys come from the three SHOW",
     "commands at the end. Save each result with the column names it has, as PRIMARY_KEYS,",
@@ -46,7 +50,8 @@ EXPORT_NOTES = (
     "as many stops the read: take it out. A key whose columns the folder does not give",
     "is listed under extensions.keys_not_read (foreign keys) or",
     "extensions.declared_keys_not_read (primary and unique keys).",
-    "The SHOW commands and their columns are read from documents of Snowflake and were not run.",
+    "The SHOW commands and their columns are read from documents of Snowflake and from its public",
+    "dialect of SQLAlchemy, and were not run.",
 )
 SHOW_LIMIT = 10_000  # the rows a SHOW command returns at most
 
@@ -85,7 +90,7 @@ def prepare(rows: Rows) -> Rows:
             raise AdapterError(
                 f"{view} has {len(rows[view]):,} rows, and a SHOW command returns at most "
                 f"{SHOW_LIMIT:,}: the result may be cut in the middle of a key. Take the file out "
-                "of the folder; its keys are then not held"
+                "of the folder; the keys that only it gives are then not held"
             )
         needed, place = (
             (IMPORTED_COLUMNS, IMPORTED_PLACE) if view == IMPORTED else (KEY_COLUMNS, KEY_PLACE)

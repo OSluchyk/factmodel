@@ -27,6 +27,7 @@ and in ``custom_extensions`` as JSON.
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +40,7 @@ from factmodel.export import (
     Export,
     ExportError,
     export_of,
+    fractions,
     source_dialect,
     status_of,
 )
@@ -133,17 +135,42 @@ def _aggregate(aggregation: str, expression: str) -> str:
     return AGGREGATE[aggregation].format(f"{text}\n")
 
 
-def _render(tree: exp.Expr, dialects: list[str], spec: Spec) -> list[dict[str, str]]:
-    """One entry per dialect; under an enumeration, other engines share neutral ANSI_SQL."""
+def _render(
+    tree: exp.Expr,
+    dialects: list[str],
+    spec: Spec,
+    for_dialect: Callable[[exp.Expr, str], exp.Expr] = lambda tree, _: tree,
+) -> list[dict[str, str]]:
+    """One entry per dialect; under an enumeration, other engines share neutral ANSI_SQL.
+    ``for_dialect`` gives the tree to write under the name of an engine, in a free-form version."""
     out: dict[str, str] = {}
     for dialect in dialects:
         if spec.dialects is None:
-            out.setdefault(dialect, sql_of(tree, dialect))
+            out.setdefault(dialect, sql_of(for_dialect(tree, dialect), dialect))
         elif dialect in spec.dialects:
             out.setdefault(spec.dialects[dialect], sql_of(tree, dialect))
         else:
             out.setdefault("ANSI_SQL", sql_of(tree))
     return [{"dialect": name, "expression": sql} for name, sql in out.items()]
+
+
+def _keeps_fractions(
+    model: Model, members: list[str], aggregation: str
+) -> Callable[[exp.Expr, str], exp.Expr]:
+    """How a metric is written for SQLite and PostgreSQL, which divide whole numbers as such."""
+    fields = {(m, f.name) for m in members for f in model.entities[m].fields if f.path is None}
+
+    def declared(column: exp.Column) -> bool:
+        return len(column.parts) == 2 and (column.table, column.name) in fields
+
+    def write(tree: exp.Expr, dialect: str) -> exp.Expr:
+        if dialect == "sqlite":
+            return fractions.for_sqlite(tree)
+        if dialect == "postgres" and aggregation == "sum":
+            return fractions.sum_for_postgres(tree, declared)
+        return tree
+
+    return write
 
 
 def _field_name(address: str) -> str:
@@ -362,7 +389,8 @@ def _export(whole: Model, asked: Layer, spec: Spec) -> Export:
     metrics = []
     for measure in layer.measures or []:
         tree = sqlglot.parse_one(_aggregate(measure.aggregation, measure.expression))
-        rendered = _render(tree, dialects, spec)
+        written = _keeps_fractions(model, members, measure.aggregation)
+        rendered = _render(tree, dialects, spec, written)
         extra: dict[str, Any] = {"aggregation": measure.aggregation}
         extra["grain"] = {"entity": measure.grain.entity, "fields": list(measure.grain.fields)}
         if measure.suppressed:

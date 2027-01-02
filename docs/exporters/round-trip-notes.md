@@ -89,4 +89,13 @@ Fields are written as the entity's columns, so a field name equals its column na
 
 The framework's keys in `custom_extensions`: on the model `layer_status`, `consumer`, `required_concepts`, `hazards`; on a dataset `evidence_status`, `current_row_rule`, `default_filters`, and `rows` with a null rule for an entity whose rows a join picks (`picked_by_join`, D-053) or of which every version is read (`all_versions`, D-063), and `role_of` with the entity id for a role; on a metric `aggregation`, `grain`, and `suppressed`, `applies` and `hazards` when set.
 
+### Division of whole numbers in 0.2.0.dev0
+
+In a layer `a / b` keeps its fraction. SQLite and PostgreSQL divide two whole numbers without it, so the export writes a cast for a division there. `a / b / CAST(c AS DECIMAL(10, 2))` needs more than that: the last cast alone does not help `a / b`.
+
+- **`sqlite`**: where a product or quotient without parentheses has a later divisor cast to `DECIMAL(p, s)` or `DOUBLE`, the metric keeps the fraction of each division before it. It tests in each row whether a division of whole numbers leaves a remainder, so a whole quotient stays exact. A chain of more than four operations, and one on a function that could return another value the second time, is written as a recursive query inside the expression that reads each operand once. A chain whose only casts are to `DECIMAL`, `DECIMAL(p)` or `REAL` is written as before and can still lose a fraction.
+- **`postgres`**: only a measure with the aggregation `sum` whose whole expression is `CAST(a AS INTEGER) / n / CAST(b AS DECIMAL(p, s))` or `CAST(a AS INTEGER) / n / CAST(b AS DOUBLE)` is written with the fraction of its first division, for two fields `a` and `b` and a whole number `n` from 1 to 2147483647.
+
+Every other chain of this kind is a known limit under `postgres`, and no note names it: `quantity / 2 / CAST(price AS DECIMAL(10, 2))` loses the fraction of `quantity / 2` when `quantity` is an integer column. PostgreSQL divides integers, `real` and `money` each in its own way, and the expression does not say which one a column is. For integer columns, parentheses around the first division keep the fraction: for the rows (quantity, price) = (2, 3), (3, 2), (2, 5) the sum of `(quantity / 2) / CAST(price AS DECIMAL(10, 2))` is 1.2833, and without the parentheses 1.0333. This was tested for integers only. The parentheses make the first division one of `double precision`, which can change the digits or the type of a result for other types.
+
 When Ossie releases 0.2.0 or publishes a JSON Schema, a new pin needs one read of that document.

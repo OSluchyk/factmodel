@@ -689,7 +689,9 @@ def _rollup(
         lacks = joins.nothing_compared(rel.join, owner_id, rel.targets[0])
         other = joins.not_one_field(rel.join, owner_id, rel.targets[0])
         hierarchy = joins.condition(rel.join, owner_id, rel.targets[0], "c", "p")
-        suppressed = sqlglot.condition(concept.predicate) if concept and concept.predicate else None
+        suppressed = None
+        if concept and (marker := concept.predicate):
+            suppressed = joins.with_columns(marker, sqlglot.condition(marker))
         value = sqlglot.parse_one(measure.expression)
     except (joins.JoinError, sqlglot.errors.ParseError, sqlglot.errors.TokenError) as error:
         why = str(error).splitlines()[0]

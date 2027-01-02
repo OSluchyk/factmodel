@@ -267,14 +267,18 @@ def _keys(
     return out
 
 
-def _columns(text: str) -> set[tuple[str, str]]:
+def _columns(text: str, key: str = "join") -> set[tuple[str, str]]:
     """Every (entity, field address) a text names. The equality form is read as the gate reads
     it: a side may hold the path of a nested field, which SQL takes for a table and its schema,
-    or a word SQL does not take for a column."""
+    or a word SQL does not take for a column. A predicate also names the columns left of a JSON
+    arrow before a call (``joins.with_columns``), as the gate reads it."""
     if joins.EQUALITY.match(text):
-        return set(joins.parse(text, "predicate").columns)
+        what = "predicate" if key == "predicate" else "expression"
+        return set(joins.parse(text, what).columns)
     try:
         tree = sqlglot.parse_one(text)
+        if key == "predicate":
+            tree = joins.with_columns(text, tree)
     except (SqlglotError, RecursionError):
         return set()
     return {(c.table, c.name) for c in tree.find_all(exp.Column) if c.table}
@@ -286,7 +290,7 @@ def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
     for key in SQL:
         if isinstance(element.get(key), str):
-            out |= _columns(element[key])
+            out |= _columns(element[key], key)
     texts = [
         element.get("field"),
         (element.get("time") or {}).get("field"),

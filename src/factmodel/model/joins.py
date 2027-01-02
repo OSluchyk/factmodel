@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import Dialect, Token, TokenType, exp
 from sqlglot.errors import ParseError, TokenError
 
 from factmodel.model.same_code import joins_a_code_to_itself
@@ -23,6 +23,16 @@ EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
 _MORE = re.compile(r"['\"();]|(?<!\S)[-+]?\d+\.\d+(e[-+]?\d+)?(?!\S)", re.IGNORECASE)
 # a side that is one field with a number in its name, such as pct(90)
 _NUMBERED = re.compile(r"(?<!\S)\w+\.\w+\(\d+\)(?!\S)")
+
+_ARROWS = {  # -> ->> #> #>> ?
+    *(TokenType.ARROW, TokenType.DARROW, TokenType.HASH_ARROW, TokenType.DHASH_ARROW),
+    TokenType.PLACEHOLDER,
+}
+# what sqlglot makes of them
+_EXTRACTS = (
+    *(exp.JSONExtract, exp.JSONExtractScalar, exp.JSONBExtract, exp.JSONBExtractScalar),
+    exp.JSONBContainsTopKey,
+)
 
 
 class JoinError(ValueError):
@@ -199,7 +209,8 @@ def _argument(col: exp.Column) -> bool:
 
 def _tree(text: str, what: str = "join") -> exp.Expr:
     """The tree of a text, of a join without its ending; JoinError when it does not tokenize or
-    does not parse."""
+    does not parse. A predicate keeps the columns left of an arrow (``with_columns``). A join and a
+    measure expression are read as sqlglot reads them, without these columns."""
     if what == "join":
         text = without_ending(text)
     try:
@@ -211,7 +222,117 @@ def _tree(text: str, what: str = "join") -> exp.Expr:
     if isinstance(tree, exp.Select | exp.Subquery) or tree.find(exp.Select):
         what_it_is = "a condition" if what in ("join", "predicate") else "an expression"
         raise JoinError(f"a {what} is {what_it_is}, not a query")
-    return tree
+    return with_columns(text, tree) if what == "predicate" else tree
+
+
+def with_columns(text: str, tree: exp.Expr, always: bool = False) -> exp.Expr:
+    """The tree of a text with the columns that stand left of a JSON arrow before a call.
+
+    sqlglot reads ``a.f -> ABS(0)`` as it reads the call ``a.f.ABS(0)``: it takes every column left
+    of the operator for the name of a schema, so no column is left there. It counts more than a
+    call as one: also ``CASE``, an array and a second arrow. Here these columns are put back, and
+    the right operand gets parentheses, ``a.f -> (ABS(0))``, with which sqlglot keeps them when it
+    reads the tree again as text. A text that loses no column keeps its tree, or gets these
+    parentheses too where they are wanted ``always``."""
+    if not any(_is_before_a_call(node) for node in tree.find_all(*_EXTRACTS)):
+        return tree
+    columns = {_start(column.parts[0]): column for column in _columns_of(text, tree)}
+    whole, lost = exp.Paren(this=tree.copy()), False
+    for name in list(whole.find_all(exp.Identifier)):
+        if isinstance(name.parent, exp.Column) or _before_a_point(name):
+            continue
+        column = columns.get(_start(name))
+        if column is None and _is_a_word_beside_an_arrow(name):
+            column = exp.Column(this=name.copy())
+        if column is None:
+            continue
+        node: exp.Expr = name
+        for _ in column.parts[1:]:  # the name of a schema is a.b.c, read from the left
+            assert isinstance(node.parent, exp.Dot)
+            node = node.parent
+        node.replace(column.copy())
+        lost = True
+    if not lost and not always:
+        return tree
+    for node in list(whole.find_all(*_EXTRACTS)):
+        if _is_before_a_call(node):
+            node.set("expression", exp.Paren(this=node.expression))
+    read: exp.Expr = whole.this
+    return read
+
+
+def _before_a_point(name: exp.Expr) -> bool:
+    """Whether a call after a point takes what holds the name for its schema: ``a.f.foo()``."""
+    node = name
+    while (parent := node.parent) is not None:
+        is_schema = isinstance(parent, exp.Dot) and node is parent.this
+        if is_schema and isinstance(parent.expression, exp.Func | exp.Window):
+            return True
+        node = parent
+    return False
+
+
+def _is_a_word_beside_an_arrow(name: exp.Expr) -> bool:
+    """Whether an operand of an arrow is a name that sqlglot reads as a column only there, as
+    ``ARRAY`` in ``a.f -> ARRAY[1]``. The name of a lambda is none."""
+    parent = name.parent
+    if not isinstance(parent, _EXTRACTS):
+        return False
+    while (parent := parent.parent) is not None:
+        if isinstance(parent, exp.Lambda) and name.name in {e.name for e in parent.expressions}:
+            return False
+    return True
+
+
+def _is_before_a_call(node: exp.Expr) -> bool:
+    return isinstance(node.expression, exp.Func | exp.Window)
+
+
+def _start(name: exp.Expr) -> int | None:
+    """Where a name starts in the text."""
+    return name.meta.get("start")
+
+
+def _columns_of(text: str, tree: exp.Expr) -> list[exp.Column]:
+    """The columns of a text, also those left of an arrow: those of the text with a plus in the
+    place of each arrow. It may group the text in another way, but each column stays where it is,
+    and only its place counts. Where the grammar takes a column with its arrows and no sum, as for
+    a key of ``JSON_OBJECT`` or after ``IS NULL``, the arrow stays and gets a minus behind it:
+    ``-ABS(0)`` is no call. The arrow of a lambda stays: it says which names are no columns."""
+    tokens = sqlglot.tokenize(text)
+    ends = {node.expressions[-1].meta.get("end") for node in tree.find_all(exp.Lambda)}
+    arrows = []
+    for i, token in enumerate(tokens):
+        if token.token_type not in _ARROWS:
+            continue
+        before = i - 1
+        while before > 0 and tokens[before].token_type == TokenType.R_PAREN:
+            before -= 1  # (x, y) -> ...
+        if tokens[before].end not in ends:
+            arrows.append(i)
+    plus, minus = Token(TokenType.PLUS, "+"), Token(TokenType.DASH, "-")
+    instead = {i: [plus] for i in arrows}
+    read = _parsed_with(instead, tokens, text)
+    if read is None:  # one by one: a question mark that is a value is no arrow and stays
+        instead = {}
+        for i in arrows:
+            for one in ([plus], [tokens[i], minus]):
+                if (found := _parsed_with(instead | {i: one}, tokens, text)) is not None:
+                    instead, read = instead | {i: one}, found
+                    break
+    return list((read or tree).find_all(exp.Column))
+
+
+def _parsed_with(
+    instead: dict[int, list[Token]], tokens: list[Token], text: str
+) -> exp.Expr | None:
+    """The tree of the tokens with others in the place of some; None when they do not parse."""
+    given = [one for i, token in enumerate(tokens) for one in instead.get(i, [token])]
+    try:
+        found = [tree for tree in Dialect().parser().parse(given, text) if tree is not None]
+    except ParseError:
+        return None
+    return exp.Block(expressions=found)
 
 
 def _conjuncts(tree: exp.Expr) -> list[exp.Expr]:

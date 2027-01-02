@@ -45,8 +45,6 @@ ARGUMENTS: dict[str, tuple[str, Any]] = {
     "in a function": ("LENGTH(CONCAT(item.s, item.i & 3))", 4),
     "in a case": ("CASE WHEN item.i = 2 THEN CONCAT(item.s, item.i & 3) END", "abc2"),
     "in an aggregate": ("SUM(LENGTH(CONCAT(item.s, item.i & 3)))", 4),
-    "in a call of one after a join": ("CONCAT(item.s, item.t || CONCAT(item.i & 3))", "abc72"),
-    "before a join in the argument": ("CONCAT(item.s, item.i & 3 || item.t)", "abc27"),
     "before a collation": ('CONCAT(item.s, item.i & 3) COLLATE "C"', "abc2"),
     "bit strings": ("CONCAT(item.s, CAST('11' AS BIT(2)) & CAST('01' AS BIT(2)))", "abc01"),
 }
@@ -82,6 +80,36 @@ ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
     "two numbers between two operations": (
         "CONCAT(item.i & 3, '-', CONCAT(item.j, item.k), item.i | 1)",
         "2-533",
+        REFUSED,
+    ),
+    "call on the right of the operation": (
+        "CONCAT(item.s, item.i & CONCAT(item.j, item.t))",
+        REFUSED,
+        REFUSED,
+    ),
+    "call in arithmetic in the operation": (
+        "CONCAT(item.s, item.i & 3 + CONCAT(item.j, item.t))",
+        REFUSED,
+        REFUSED,
+    ),
+    "call with null, added to": (
+        "CONCAT(NULL, item.i) + CONCAT(item.i & 3, item.s)",
+        REFUSED,
+        REFUSED,
+    ),
+    "first operation after a join": (
+        "item.s || CONCAT(item.i & 3, item.j || item.s)",
+        "abc25abc",
+        "abc25abc",
+    ),
+    "two numbers after a first operation": (
+        "CONCAT(item.s, CONCAT(item.i & 3, '-', CONCAT(item.j, item.k)))",
+        "abc2-53",
+        REFUSED,
+    ),
+    "two numbers before the operation": (
+        "CONCAT(item.s, item.t || CONCAT(item.j, item.k), item.i & 3)",
+        "abc7532",
         REFUSED,
     ),
     "two numbers": ("CONCAT(item.s, CONCAT(item.i, item.i & 3))", "abc22", REFUSED),
@@ -210,28 +238,43 @@ def test_the_rest_keeps_its_outcome(name: str, engine: str) -> None:
     _check(engine, _select(expression), value)
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize(
-    ("expression", "value"),
-    [
-        ("CONCAT(item.i & 3, '-', CONCAT(item.j, item.k))", "2-53"),
-        ("CONCAT(item.i & 3, '-', item.j || item.k)", "2-53"),
-        ("CONCAT(item.i & 3 || item.t, '-', item.i || item.j)", "27-25"),
-        ("CONCAT(CONCAT(item.i & 3, item.s), item.j || item.k)", "2abc53"),
-    ],
-)
-def test_two_numbers_joined_after_a_first_operation_keep_their_value(
-    expression: str, value: str, engine: str
-) -> None:
-    """PostgreSQL has no ``||`` for two numbers, so the text may not group them."""
-    text = compare.render(compare.bind(_select(expression), {}), engine)
-    assert _outcome(engine, text) == (value, "")
+# left as sqlglot writes them: the operation stands first and was read right, the operator of the
+# argument is not a bitwise one, or a comparison is joined
+LEFT_ALONE = [
+    "CONCAT(item.i & 3, '-', CONCAT(item.j, item.k))",
+    "CONCAT(item.i & 3, '-', item.j || item.k)",
+    "CONCAT(item.i & 3 || item.t, '-', item.i || item.j)",
+    "CONCAT(CONCAT(item.i & 3, item.s), item.j || item.k)",
+    "CONCAT(item.s, item.i & 3 || item.t)",
+    "CONCAT(item.s, item.t || CONCAT(item.i & 3))",
+    "CONCAT(item.i & 3 || item.t, item.j) * 2",
+    "-CONCAT(item.i & 3 || item.t, item.j)",
+    "CONCAT(item.i | 4) * 2",
+    "CONCAT(item.t, 1) * 2",
+    "item.i & CONCAT(item.s, item.t)",
+    "CONCAT(item.s, item.i = 2)",
+    "CONCAT(item.s, item.i & 3, item.t = '7')",
+    "CONCAT(item.s, item.i & 3, CONCAT('-', item.j = 5))",
+    "CONCAT(item.s, item.i & 3, CONCAT(item.j = 5 AND item.i = 2))",
+    "CONCAT(item.s, CONCAT(item.t, item.i & 3) = 'x')",
+    "CONCAT(item.s, NOT CONCAT(item.t, item.i & 3) = 'x')",
+    "CONCAT_WS('-', item.s, item.i & 3)",
+]
 
 
 @pytest.mark.parametrize("engine", ["duckdb", "postgres"])
-def test_concat_ws_keeps_its_text(engine: str) -> None:
-    tree = compare.bind(_select("CONCAT_WS('-', item.s, item.i & 3)"), {})
+@pytest.mark.parametrize("expression", LEFT_ALONE)
+def test_another_form_keeps_its_text(expression: str, engine: str) -> None:
+    tree = compare.bind(_select(expression), {})
     assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["NULL || item.s & CONCAT(2, item.s)", "CONCAT(NULL, item.s) & CONCAT(2, item.s)"],
+)
+def test_a_call_on_the_right_stays_refused_on_duckdb(expression: str) -> None:
+    _check("duckdb", _select(expression), REFUSED)
 
 
 @pytest.mark.parametrize("expression", ["item.s || NULL & 3", "(item.s || NULL) & 3"])
@@ -243,29 +286,6 @@ def test_a_join_with_null_stays_null_on_duckdb(expression: str) -> None:
 def test_a_blob_keeps_the_outcome_of_each_engine(engine: str) -> None:
     value = "ab2" if engine == "duckdb" else REFUSED
     _check(engine, _select("CONCAT(CAST('ab' AS BLOB), item.i & 3)"), value)
-
-
-@pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize(
-    "expression", ["item.i & CONCAT(item.s, item.t)", "CONCAT(item.s, item.i = 2)"]
-)
-def test_a_form_left_alone_is_still_refused(expression: str, engine: str) -> None:
-    text = compare.render(compare.bind(_select(expression), {}), engine)
-    assert _outcome(engine, text)[0] == REFUSED
-
-
-@pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize(
-    ("expression", "value"),
-    [("CONCAT(item.i | 4) * 2", 10), ("-CONCAT(item.i | 4)", -2), ("CONCAT(item.t, 1) * 2", "72")],
-)
-def test_a_call_that_joins_no_bitwise_operation_is_left_alone(
-    expression: str, value: Any, engine: str
-) -> None:
-    """These lose their grouping beside a tighter operator, which is another defect: the values are
-    what the text gives, not what the expression means."""
-    text = compare.render(compare.bind(_select(expression), {}), engine)
-    assert _outcome(engine, text)[0] == value
 
 
 @pytest.mark.parametrize("expression", ["CONCAT(item.s, item.i & 3)", "item.s || item.i & 3"])

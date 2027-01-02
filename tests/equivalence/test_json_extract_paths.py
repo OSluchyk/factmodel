@@ -1,0 +1,371 @@
+"""A ``JSON_EXTRACT`` with several paths is compared on DuckDB by the whole list it gives.
+
+The expected value of each form is that of ``json_extract(document, [path, ...])``, written by hand
+and run on DuckDB itself. A call that cannot be written in full is an error of its item alone: the
+script is still written and run, and the reference of the item is still read."""
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+from typer.testing import CliRunner
+
+from factmodel import bench
+from factmodel.cli import app
+from factmodel.equivalence import compare, harness
+from factmodel.equivalence.json_paths import NotWhole
+from factmodel.model.loader import load_model
+
+CASE = Path(__file__).resolve().parents[2] / "tests/fixtures/hard-cases/layer-minimal"
+DOC = """'{"a": 4, "b": 5, "c": 6, "v": [7,8]}'"""
+needs_duckdb_shell = pytest.mark.skipif(
+    shutil.which("duckdb") is None, reason="duckdb CLI not installed"
+)
+
+Answer = tuple[list[str], list[tuple[Any, ...]]]
+
+
+def call(paths: str, document: str = DOC) -> str:
+    return f"SELECT JSON_EXTRACT({document}, {paths})"
+
+
+def render(sql: str, dialect: str = "duckdb") -> str:
+    return compare.render(compare.bind(sql, {}), dialect)
+
+
+def ask(sql: str) -> Answer:
+    with duckdb.connect() as con:
+        result = con.execute(sql)
+        return [str(column[1]) for column in result.description], result.fetchall()
+
+
+# the paths of the neutral query, and the same paths as DuckDB reads them where they differ
+PATHS = {
+    "two": ("'$.a', '$.b'", None),
+    "order and repetition": ("'$.c', '$.b', '$.b', '$.a'", None),
+    "first is missing": ("'$.x', '$.b'", None),
+    "all are missing": ("'$.x', '$.y'", None),
+    "array items": ("'$.v[0]', '$.v[1]', '$.v[-1]'", None),
+    "a path that is computed": ("'$.a', CONCAT('$.', 'c')", None),
+    "the first is computed": ("CONCAT('$.', 'b'), '$.a'", None),
+    "a cast": ("'$.a', CAST('$.b' AS VARCHAR)", None),
+    "CONCAT with NULL is NULL": (
+        "'$.a', COALESCE(CONCAT(NULL, '$.b'), '$.c')",
+        "'$.a', '$.c'",
+    ),
+    "an operator in CONCAT": (
+        "'$.a', CONCAT(CASE WHEN CONCAT('x', 1 = 1) = 'xtrue' THEN '$.' END, 'b')",
+        "'$.a', '$.b'",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", PATHS)
+def test_every_path_is_read(name: str) -> None:
+    paths, native = PATHS[name]
+    expected = ask(call(f"[{native or paths}]"))
+    assert expected[0] == ["JSON[]"]
+    assert ask(render(call(paths))) == expected
+
+
+KEYS = {
+    "a dot in a key": ('{"a.b": 1, "a": {"b": 2}}', "'a.b', 'a.b'", ["2", "1"]),
+    "a star in a key": ('{"a*": 9, "a": 1}', "'$.\"a*\"', '$.a'", ["9", "1"]),
+    "a backslash in a key": (
+        r'{"a\\\\b": 1, "a\\b": 2}',
+        r"'$.a\\b', '$.a\\b', '$.a\b'",
+        ["1", "1", "2"],
+    ),
+    "a quote in a key": ('{"a\\"b": 1, "c": 2}', "'$[''a\"b'']', '$.c'", ["1", "2"]),
+}
+
+
+@pytest.mark.parametrize("name", KEYS)
+def test_the_keys_of_a_path(name: str) -> None:
+    document, paths, expected = KEYS[name]
+    assert ask(render(call(paths, f"'{document}'"))) == (["JSON[]"], [(expected,)])
+
+
+DOCUMENTS = {
+    "ALL over VALUES": "CASE WHEN 1 = ALL (VALUES (1)) THEN '[7,8]' END",
+    "SOME over VALUES": "CASE WHEN 1 = SOME (VALUES (1)) THEN '[7,8]' END",
+    "ANY over VALUES": "CASE WHEN 1 = ANY (VALUES (1)) THEN '[7,8]' END",
+    "ALL over SELECT": "CASE WHEN 1 = ALL (SELECT 1) THEN '[7,8]' END",
+    "ALL that is false": "CASE WHEN 1 = ALL (VALUES (2)) THEN '[7,8]' END",
+    "NULL": "NULL",
+    "EXISTS": "CASE WHEN EXISTS (SELECT 1) THEN '[7,8]' END",
+    "a struct": "TO_JSON({'a': 1})",
+    "an array of a query": "TO_JSON(ARRAY(SELECT 7 UNION ALL SELECT 8))",
+    "an array of VALUES": "TO_JSON(ARRAY(VALUES (7), (8)))",
+    "an aggregate": "(SELECT TO_JSON(LIST(j ORDER BY j)) FROM (VALUES (8), (7)) AS t(j))",
+    "a window": (
+        "(SELECT TO_JSON(LIST(j) OVER ()) FROM (VALUES (7)) AS t(j) "
+        "ORDER BY j FETCH FIRST 1 ROWS ONLY)"
+    ),
+    "a pattern": "CASE WHEN NOT ('a%c' LIKE 'a!%c' ESCAPE '!') THEN '1' ELSE '[7,8]' END",
+}
+
+
+@pytest.mark.parametrize("name", DOCUMENTS)
+def test_the_document_stays_as_it_is(name: str) -> None:
+    document = DOCUMENTS[name]
+    expected = ask(call("['$[0]', '$[1]']", document))
+    assert ask(render(call("'$[0]', '$[1]'", document))) == expected
+
+
+def test_a_translation_that_keeps_the_meaning_is_no_loss() -> None:
+    sql = call("'$', '$'", "TO_JSON(CONCAT(SHA2('a', 256), REGEXP_REPLACE('aab', 'a', 'x', 'g')))")
+    expected = ask(call("['$', '$']", "TO_JSON(SHA256('a') || 'xxb')"))
+    assert ask(render(sql)) == expected
+
+
+def test_a_hint_asks_for_no_value() -> None:
+    assert ask(render(call("'$.a', '$.b'", f"(SELECT /*+ X(t) */ {DOC})"))) == (
+        ["JSON[]"],
+        [(["4", "5"],)],
+    )
+
+
+# sqlglot writes each of these functions as an operator, which DuckDB reads by its rank
+OPERANDS = {
+    "2 * STRPOS('hello', 'l', 2)": "6",
+    "NOT XOR(TRUE, FALSE)": "false",
+    "XOR(TRUE, FALSE OR TRUE)": "false",
+    "CONCAT('a', 1 < 2)": '"atrue"',
+    "MOD(7, 2) * 3": "3",
+    "-MOD(7, 2 + 1)": "-1",
+}
+
+
+@pytest.mark.parametrize("text", OPERANDS)
+def test_an_operand_stays_one_operand(text: str) -> None:
+    sql = render(call("'$', '$'", f"TO_JSON({text})"))
+    assert ask(sql) == (["JSON[]"], [([OPERANDS[text]] * 2,)])
+
+
+def test_columns_and_a_nested_call() -> None:
+    sql = """SELECT JSON_EXTRACT(t.j, '$.s', '$.n', '$.z'), JSON_EXTRACT(t.j, '$.n', '$.s')
+             FROM (SELECT '{"s": "ok", "n": null}' AS j) t"""
+    assert ask(render(sql)) == (
+        ["JSON[]", "JSON[]"],
+        [(['"ok"', "null", None], ["null", '"ok"'])],
+    )
+    inner = """JSON_EXTRACT('{"a": 3, "b": {"c": 4}}', '$.a', '$.b')[1]"""
+    sql = f"SELECT (SELECT JSON_EXTRACT({inner}, '$.c', '$.d'))"
+    assert ask(render(sql)) == (["JSON[]"], [(["4", None],)])
+
+
+# DuckDB itself refuses each of these in the list that stands in the text in full
+REFUSED_BY_DUCKDB = {
+    "'$.a', p": ', "p"]',
+    "'$.v[0:1]', '$.a'": "[0:1]",
+    "'$.v[0,1]', '$.a'": "[0,1]",
+    "'$..a', '$.b'": "..",
+    "'$.\"a\"*', '$.b'": '"*',
+    "'$.v[?(@.a)]', '$.b'": "[?(@.a)]",
+    "'$.a', '$.v[*]'": "'$.v[*]'",
+    "'$.a', NULL": ", NULL]",
+    "'$.a', '$.v['": "'$.v['",
+    "'$.a', (SELECT '$.b')": "(SELECT '$.b')",
+    "'$.a', CAST('$.b' AS VARCHAR FORMAT 'foo')": "FORMAT 'foo'",
+    "'$.a', EXISTS(1)": "EXISTS(1)",
+    "'$.a', EXISTS('$.b' ORDER BY 1)": "EXISTS('$.b' ORDER BY 1",
+    "'$.a', '$.b' || ANY(SELECT 'b')": "ANY (SELECT 'b')",
+    "'$.a', NOT ANY(SELECT 'b')": "NOT ANY (SELECT 'b')",
+    "'$.a', ROW('$.b' ORDER BY 1)": "ROW('$.b' ORDER BY 1",
+    "'$.a', FIRST_VALUE('$.b' IGNORE NULLS)": "IGNORE NULLS)",
+    "'$.a', '$.b' LIMIT 1": "'$.b' LIMIT 1]",
+}
+
+
+@pytest.mark.parametrize("paths", REFUSED_BY_DUCKDB)
+def test_duckdb_refuses_the_whole_list(paths: str) -> None:
+    sql = render(call(paths) + " FROM (SELECT '$.b' AS p) AS t")
+    assert REFUSED_BY_DUCKDB[paths] in sql
+    with pytest.raises((duckdb.BinderException, duckdb.ParserException)):
+        ask(sql)
+
+
+# sqlglot drops a part of each of these, or writes it where it means something else
+NOT_WHOLE = {
+    "CONCAT('$.', 'b' ORDER BY 1)": "CONCAT",
+    "CONCAT(SELECT '$.', 'b')": "CONCAT",
+    "MOD(3, 2 ORDER BY 1)": "MOD",
+    "CONCAT('$.', 'b') OVER ()": "CONCAT",
+    "REGEXP_REPLACE('$.aa', 'a', 'b', 1, 2)": "REGEXP_REPLACE",
+    "COALESCE('$.b' RESPECT NULLS, 'foo')": "COALESCE",
+    "LEFT('$.b', 3, 9)": "LEFT",
+    "CHR(36, 46)": "CHR",
+    "(SELECT '$.b' FETCH FIRST 1 ROWS WITH TIES)": "SELECT",
+    "UPPER(CONCAT('$.', LEFT('b', 1, 9)))": "LEFT",
+}
+
+
+@pytest.mark.parametrize("path", NOT_WHOLE)
+def test_a_lost_part_is_refused(path: str) -> None:
+    with pytest.raises(NotWhole) as refused:
+        render(call(f"'$.a', {path}"))
+    assert NOT_WHOLE[path] in str(refused.value)
+    assert "$." not in str(refused.value)  # no value of the query
+    with pytest.raises(NotWhole):
+        render(call("'$.a', '$.b'", f"CASE WHEN {path} = '1' THEN {DOC} END"))
+
+
+def test_what_stands_outside_the_call_is_written_as_before() -> None:
+    other = "REGEXP_REPLACE('aa', 'a', 'b', 1, 2), MOD(7, 2), d.v -> '$.a.b'"
+    sql = f"SELECT {other} FROM d"
+    alone = render(sql).removeprefix("SELECT ").removesuffix(' FROM "d"')
+    assert alone in render(f"SELECT JSON_EXTRACT(d.v, '$.a', '$.b'), {other} FROM d")
+
+
+def test_controls() -> None:
+    assert ask(render(call("'$.a'"))) == (["JSON"], [("4",)])
+    assert ask(render(call("['$.a', '$.b']"))) == (["JSON[]"], [(["4", "5"],)])
+    scalar = call("'$.a', '$.b'").replace("JSON_EXTRACT", "JSON_EXTRACT_SCALAR")
+    assert ask(render(scalar)) == (["VARCHAR"], [("4",)])
+    assert ask(render(f"SELECT {DOC} -> '$.a'")) == (["JSON"], [("4",)])
+    qualified = "SELECT main.JSON_EXTRACT(d, '$.a', '$.b')"
+    assert render(qualified) == """SELECT "main".JSON_EXTRACT("d", '$.a', '$.b')"""
+    with sqlite3.connect(":memory:") as lite:
+        for key, expected in (("b", "[4,5]"), ("c", "[4,6]")):
+            sql = render(call(f"'$.a', '$.{key}'"), "sqlite")
+            assert lite.execute(sql).fetchone() == (expected,)
+
+
+@pytest.mark.parametrize("dialect", [" duckdb", "duckdb,version=2.0.0"])
+def test_each_spelling_of_the_dialect(dialect: str) -> None:
+    tree = compare.bind(call("'$.a', '$.b'"), {})
+    before = tree.copy()
+    assert ask(compare.render(tree, dialect)) == (["JSON[]"], [(["4", "5"],)])
+    assert tree == before
+
+
+# --- the two paths of the command line -----------------------------------------------------------
+
+AB, AC = call("'$.a', '$.b'"), call("'$.a', '$.c'")
+MISSING = call("'$.x', '$.b'")
+QUANTIFIED = call("'$[0]', '$[1]'", DOCUMENTS["ALL over VALUES"])
+LISTED = call("['$[0]', '$[1]']", DOCUMENTS["ALL over VALUES"])
+BY_COLUMN = call("'$[0]', p", "'[7,8]'") + " FROM (SELECT '$[1]' AS p) t"
+SLICE, UNION = call("'$.v[0:1]', '$.b'"), call("'$.v[0,1]', '$.a'")
+LOST = call("'$.a', REGEXP_REPLACE('$.aa', 'a', 'b', 1, 2)")
+NO_ROW = "SELECT 1 WHERE FALSE"
+
+
+def one_if(condition: str, sql: str) -> str:
+    return f"SELECT 1 WHERE ({sql.removeprefix('SELECT ')}) {condition}"
+
+
+# item: consumer, reference, mode, outcome, reference_read
+ITEMS: dict[str, tuple[str, str, str, str, bool | None]] = {
+    "different": (AB, AC, "same_rows", "fail", True),
+    "equal": (AB, AB, "same_rows", "pass", True),
+    "order": (call("'$.b', '$.a'"), AB, "same_rows", "fail", True),
+    "missing": (MISSING, MISSING, "same_rows", "pass", True),
+    "native": (AB, call("['$.a', '$.b']"), "same_rows", "pass", True),
+    "count": (AB, AC, "same_count", "pass", True),
+    "filtered": ("SELECT 1", one_if("IS NULL", MISSING), "same_count", "fail", False),
+    "kept": ("SELECT 1", one_if("IS NOT NULL", QUANTIFIED), "same_count", "pass", True),
+    "nulls": (call("'$.a', '$.b'", "NULL"),) * 2 + ("same_rows", "empty", False),
+    "quantified": (QUANTIFIED, LISTED, "same_rows", "pass", True),
+    "predicate": (AB, AC, "same_predicate", "fail", True),
+    "bad-consumer": (BY_COLUMN, QUANTIFIED, "same_rows", "error", True),
+    "bad-consumer-empty": (BY_COLUMN, NO_ROW, "same_count", "error", False),
+    "bad-reference": (AB, SLICE, "same_rows", "error", None),
+    "union": (UNION, AB, "same_rows", "error", True),
+    "lost-consumer": (LOST, AB, "same_rows", "error", True),
+    "lost-reference": (AB, LOST, "same_rows", "error", None),
+    "lost-predicate": (LOST, LOST, "same_predicate", "pass", None),
+    "zz-control": ("SELECT 1", "SELECT 1", "same_rows", "pass", True),
+}
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "model"
+    shutil.copytree(CASE, root)
+    source = root / "sources" / "stats-db.yaml"
+    engine = "engine: duckdb\ndsn_env: TEST_PATHS_DB"
+    source.write_text(source.read_text().replace("engine: postgres", engine))
+    monkeypatch.setenv("TEST_PATHS_DB", "duckdb:///:memory:")
+    (root / "consumers").mkdir()
+    echo = 'def compile(request, layer):\n    return request["sql"]\n'
+    (root / "consumers" / "echo.py").write_text(echo)
+    layer = root / "semantic" / "employment"
+    with (layer / "consumer.yaml").open("a") as file:
+        file.write("\ninterface: consumers/echo.py:compile\ncorpus:\n  location: corpus\n")
+    (layer / "corpus").mkdir()
+    for name, (sql, reference, mode, _, _) in ITEMS.items():
+        item = {"id": name, "request": {"sql": sql}, "reference": reference, "mode": mode}
+        (layer / "corpus" / f"{name}.yaml").write_text(json.dumps(item))
+    return root
+
+
+def equivalence(root: Path, command: str, *more: str) -> int:
+    args = ["equivalence", command, "--root", str(root), "--layer", "employment", *more]
+    result = CliRunner().invoke(app, args)
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    return result.exit_code
+
+
+def check_run(root: Path) -> None:
+    run = json.loads((root / "equivalence" / "last-run.json").read_text())
+    entry = run["layers"]["employment"]
+    found = {k: (v["outcome"], v.get("reference_read")) for k, v in entry["items"].items()}
+    assert found == {name: (outcome, read) for name, (*_, outcome, read) in ITEMS.items()}
+    assert entry["proven"] is False
+
+
+def test_the_local_run(root: Path) -> None:
+    assert equivalence(root, "run") == 1
+    check_run(root)
+    report = (root / "generated" / "equivalence-employment.md").read_text()
+    lost = "query failed: JSON_EXTRACT with several paths cannot be written for DuckDB in full"
+    assert f"consumer {lost}: REGEXP_REPLACE" in report
+    assert f"reference {lost}: REGEXP_REPLACE" in report
+    assert "consumer query failed: BinderException" in report
+
+
+@needs_duckdb_shell
+def test_the_script(root: Path, tmp_path: Path) -> None:
+    assert equivalence(root, "script", "--dialect", "duckdb") == 0
+    script = root / "equivalence" / "scripts" / "employment.duckdb.sh"
+    env = {k: v for k, v in os.environ.items() if k != "RUN_SQL"} | {"DUCKDB_DB": ":memory:"}
+    done = subprocess.run(
+        ["bash", str(script)], cwd=tmp_path, env=env, capture_output=True, check=True
+    )
+    (tmp_path / "results.jsonl").write_bytes(done.stdout)
+    assert equivalence(root, "run", "--results", str(tmp_path / "results.jsonl")) == 1
+    check_run(root)
+    lines = [json.loads(line) for line in done.stdout.decode().splitlines()[1:]]
+    counts = {line["item"]: line.get("measurement") for line in lines if "item" in line}
+    assert list(counts["different"].values()) == [1, 1, 1, 1]
+    assert (counts["filtered"]["consumer_rows"], counts["filtered"]["reference_rows"]) == (1, 0)
+    values = {
+        line["reference"]: line["measurement"]["reference_values"]
+        for line in lines
+        if "reference" in line and "measurement" in line
+    }
+    assert values == {name: int(read) for name, (*_, read) in ITEMS.items() if read is not None}
+    assert "# lost-consumer: JSON_EXTRACT with several paths" in script.read_text()
+
+
+def test_the_bench(root: Path) -> None:
+    """The bench writes the answer of a consumer and runs it against the rows of the reference."""
+    setup = harness.setup(root, load_model(root), "employment", None)
+    answer = bench.consumer_source(root, setup, "duckdb")
+    url = "duckdb:///:memory:"
+    for item, verdict in (
+        ("quantified", "pass"),
+        ("different", "fail"),
+        ("lost-consumer", "error"),
+    ):
+        reference = ask(render(ITEMS[item][1]))[1]
+        sql = answer(bench.Ask("", "", item, 1, "")).sql
+        assert bench.judge(sql, reference, url, "duckdb") == verdict

@@ -12,6 +12,7 @@ from sqlglot import exp
 
 from factmodel.equivalence.by_role import cte_of
 from factmodel.equivalence.comments import uncommented
+from factmodel.equivalence.json_paths import with_path_lists
 
 
 def _means_a_cte(table: exp.Table) -> bool | None:
@@ -309,6 +310,8 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _parenthesise_matches(tree)
     elif dialect == "postgres":
         _replace_every_match(tree)
+    else:
+        tree = with_path_lists(tree, dialect)
     return tree.sql(dialect=dialect, identify=True)
 
 

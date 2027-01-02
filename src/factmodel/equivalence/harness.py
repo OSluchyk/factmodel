@@ -22,6 +22,7 @@ from factmodel.equivalence import causes, compare
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, read_corpus
+from factmodel.equivalence.json_paths import NotWhole
 from factmodel.model.loader import Model, whole_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
@@ -758,9 +759,13 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
         if item.mode == "same_predicate":
             same = compare.normalise(sql) == compare.normalise(item.reference)
             return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
+        side = "consumer"
         mine = compare.render(compare.bind(sql, s.tables), dialect)
+        side = "reference"
         tree = compare.bind(item.reference, s.tables)
         theirs = compare.render(tree, dialect)
+    except NotWhole as error:
+        return ItemResult(item.id, item.mode, "error", f"{side} query failed: {error}")
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
     (left, why_left), (right, why_right) = _ask(url, mine), _ask(url, theirs)
@@ -1222,8 +1227,12 @@ def script(
             parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
         else:
-            counted = quote(compare.render(values, dialect), ["reference_values"])
-            lines.append(f"run_reference {item.id} {counted}")
+            try:
+                counted = quote(compare.render(values, dialect), ["reference_values"])
+                lines.append(f"run_reference {item.id} {counted}")
+            except NotWhole as error:
+                parsed = False
+                lines.append(f"# {item.id}: {error}")
         if item.mode == "same_predicate":
             continue
         sql = _compile(fn, item, s.layer)
@@ -1239,6 +1248,9 @@ def script(
                 ),
                 dialect,
             )
+        except NotWhole as error:
+            lines.append(f"# {item.id}: {error}")
+            continue
         except Exception:  # SQL sqlglot cannot parse
             lines.append(f"# {item.id}: the consumer's SQL does not parse")
             continue

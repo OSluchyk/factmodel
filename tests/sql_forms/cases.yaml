@@ -26,8 +26,8 @@
     A JSON path built with CONCAT from a MOD, which is written with a percent sign: SQLite reads the
     path as a number when only the join has parentheses. PostgreSQL reads the path as a key.
   sql: "SELECT JSON_EXTRACT_SCALAR('[1,2,3,4]', CONCAT('$[', MOD(2, 3), ']'))"
-  result: {sqlite: "3", duckdb: "3"}
-  outcome: {sqlite: pass, duckdb: pass}
+  result: {sqlite: "3", postgres: "NULL", duckdb: "'3'"}
+  outcome: {sqlite: pass, postgres: empty, duckdb: pass}
 
 - name: whole-division-negative
   kind: query

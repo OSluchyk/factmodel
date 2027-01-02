@@ -185,6 +185,32 @@ VALUES += [
 ]
 VALUES += [
     _on("sqlite", f"-{PATH}", [-4, -5], id="sign-of-an-extraction"),
+    _on(
+        "sqlite",
+        "-JSON_EXTRACT_SCALAR(JSON_EXTRACT(item.js, CONCAT('$.', item.k)), '$')",
+        [-4, -5],
+        id="sign-of-two-extractions",
+    ),
+    _on("sqlite", "-CONCAT('1', LENGTH(CONCAT(item.i, item.j) & 7))", [-11, -11], id="left-of-and"),
+    # right before: the first operand after an arrow is a path, and JSON OBJECT is no operand
+    _on(
+        "sqlite",
+        "CONCAT('1', IIF(js -> '$.a' = '4' AND i > 0, 1, 0)) + 1",
+        [12, 11],
+        id="arrow-in-the-call",
+    ),
+    _on(
+        "sqlite",
+        "CONCAT('1', COALESCE(js -> '$.a' ->> '$' || 'x', 'z')) COLLATE NOCASE",
+        ["14x", "1z"],
+        id="arrow-and-a-join-in-the-call",
+    ),
+    _on(
+        "postgres",
+        "CONCAT(item.s, CASE WHEN '{}' IS JSON OBJECT THEN 'y' ELSE 'n' END) COLLATE \"C\"",
+        ["ay", "By"],
+        id="is-json-object-in-the-call",
+    ),
     _on("sqlite", "-CONCAT(item.i - 1, item.j)", [-15, -31], id="difference-in-the-call"),
     _on("sqlite", "-CONCAT(item.i * 2, item.j)", [-45, -81], id="product-in-the-call"),
     _on("sqlite", "-CONCAT(item.i / 2.0, item.j)", [-1.05, -2.01], id="quotient-in-the-call"),
@@ -370,3 +396,28 @@ def test_what_is_left_out_keeps_its_text(sql: str, dialect: str, item: str) -> N
 def test_a_long_text_join_in_a_call_is_written(engine: str) -> None:
     chain = " || ".join(["item.s"] * 1500)
     assert _written(f"CONCAT('x', {chain}) COLLATE \"C\"", engine).count("||") == 1500
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
+@pytest.mark.parametrize(
+    ("argument", "item"),
+    [
+        (
+            "CASE WHEN item.i = 2 AND NOT item.j > 1 + 2 * item.i THEN 1 ELSE 2 END",
+            'CASE WHEN "item"."i" = 2 AND NOT "item"."j" > 1 + 2 * "item"."i" THEN 1 ELSE 2 END',
+        ),
+        (
+            "COALESCE(item.i - 1 + 2 - 3, 0)",
+            'COALESCE("item"."i" - 1 + 2 - 3, 0)',
+        ),
+        ("item.i > 2 AND item.j < 5", '("item"."i" > 2 AND "item"."j" < 5)'),
+        ("item.i - 1 + 2 - 3", '("item"."i" - 1 + 2 - 3)'),
+        ("COALESCE(2 * MOD(item.i, 3), 0)", 'COALESCE(2 * ("item"."i" % 3), 0)'),
+    ],
+    ids=["conditions", "sum-in-a-function", "and", "sum", "mod-in-a-product"],
+)
+def test_only_what_loses_its_grouping_gets_parentheses(
+    argument: str, item: str, engine: str
+) -> None:
+    text = _written(f'CONCAT(item.s, {argument}) COLLATE "C"', engine)
+    assert text.startswith(f'SELECT ("item"."s" || {item}) COLLATE "C" AS "v"')

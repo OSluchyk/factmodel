@@ -275,6 +275,13 @@ def _parenthesise_matches(tree: exp.Expr) -> None:
             _parenthesise(outer)
 
 
+_BITWISE = (
+    exp.BitwiseAnd,
+    exp.BitwiseOr,
+    exp.BitwiseXor,
+    exp.BitwiseLeftShift,
+    exp.BitwiseRightShift,
+)
 # The operators that SQLite, DuckDB or PostgreSQL binds tighter than ``||``, or reads with it from
 # the left, and the arguments of each in which a ``CONCAT`` gets parentheses. The left operand of a
 # bitwise operator and what stands before ``AT TIME ZONE`` are not among them.
@@ -282,16 +289,7 @@ _TIGHTER_THAN_A_TEXT_JOIN: dict[type[exp.Expr], tuple[str, ...]] = {
     **dict.fromkeys(
         (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod), ("this", "expression")
     ),
-    **dict.fromkeys(
-        (
-            exp.BitwiseAnd,
-            exp.BitwiseOr,
-            exp.BitwiseXor,
-            exp.BitwiseLeftShift,
-            exp.BitwiseRightShift,
-        ),
-        ("expression",),
-    ),
+    **dict.fromkeys(_BITWISE, ("expression",)),
     **dict.fromkeys((exp.Neg, exp.BitwiseNot, exp.Bracket, exp.Collate), ("this",)),
     exp.AtTimeZone: ("zone",),
 }
@@ -351,8 +349,6 @@ def _is_written_as_one_operand(node: exp.Expr, dialect: str) -> bool:
 
 
 _SIGNS = (exp.Neg, exp.BitwiseNot)
-# nodes that sqlglot has as operators and whose parts are no operands
-_NO_OPERANDS = (exp.Dot, exp.Escape, exp.Kwarg, exp.Operator, exp.PropertyEQ)
 
 
 def _is_a_text_join(node: exp.Expr) -> bool:
@@ -362,36 +358,49 @@ def _is_a_text_join(node: exp.Expr) -> bool:
     return type(node) is exp.Concat or isinstance(node, exp.DPipe)
 
 
-def _operands(node: exp.Expr, dialect: str) -> list[exp.Expr]:
-    """The operands of an operator whose text an engine could take apart. The first operand of the
-    same operator is none: every engine reads such a chain from the left, as the tree is."""
-    if type(node) is exp.Concat:
-        found = node.expressions if len(node.expressions) > 1 else []
-    elif isinstance(node, _NO_OPERANDS):
-        found = []
-    elif isinstance(node, _JSON_PATHS) and dialect == "postgres":
-        found = [node.this]  # the path stays as it is there
-    elif isinstance(node, (exp.Binary, exp.In, exp.Between, exp.AtTimeZone, exp.Not, *_SIGNS)):
-        found = [node.args.get(key) for key in ("this", "expression", "low", "high", "zone")]
+def _loses_its_grouping(part: exp.Expr, dialect: str) -> bool:
+    """Whether a node inside a ``CONCAT`` is one operand in the tree and can be taken apart in the
+    text. An operator written by the author is none, since the tree has the parentheses it needs.
+    What is left is an operand of a text join, which engines bind tighter or looser than the neutral
+    dialect, and a function that is written as an operation. ``%`` can be a written ``MOD``."""
+    node = part.parent
+    if node is None:
+        return False
+    if dialect == "sqlite" and _follows_a_lambda_arrow(part):
+        return False  # SQLite reads the arrow before what follows its path
+    if _is_a_text_join(node):
+        lost = not _is_a_text_join(part)
+    elif isinstance(node, _BITWISE) and _is_a_text_join(part):
+        lost = True
+    elif isinstance(node, (exp.Binary, exp.Between, exp.In, exp.Bracket, exp.Not, *_SIGNS)):
+        # of a chain of one operator the first operand is read first, as the tree is
+        chain = part.arg_key == "this" and (
+            type(part) is type(node)
+            or (isinstance(part, _JSON_PATHS) and isinstance(node, _JSON_PATHS))
+        )
+        # AND, OR and the JSON of IS JSON are functions for sqlglot
+        function = isinstance(part, exp.Func) and not isinstance(part, exp.Connector | exp.JSON)
+        lost = (function or isinstance(part, exp.Mod)) and not chain
+        if isinstance(node, _JSON_PATHS) and dialect == "postgres" and part.arg_key != "this":
+            lost = False  # the path stays as it is there
     else:
-        found = []
-    return [
-        part
-        for part in found
-        if isinstance(part, exp.Expr)
-        and not (part.arg_key == "this" and type(part) is type(node))
-        and not (_is_a_text_join(node) and _is_a_text_join(part))
-    ]
+        lost = False
+    return lost and not _is_written_as_one_operand(part, dialect)
 
 
-def _parenthesise_operands(call: exp.Expr, dialect: str) -> None:
-    """Keep each operand of each operator inside a ``CONCAT`` one operand in its text, also deeper,
-    as in ``CONCAT(a, LOWER(CONCAT(b, i % 3)))``. A text join in a text join is one chain and keeps
-    its text."""
-    for node in list(call.walk()):
-        for part in _operands(node, dialect):
-            if not _is_written_as_one_operand(part, dialect):
-                _parenthesise(part)
+def _extraction_after_a_sign(path: exp.Expr) -> exp.Expr | None:
+    """The JSON extraction that has this path, with the extractions that read from it, where a sign
+    or an index takes it as its operand."""
+    node = path.parent
+    while isinstance(node, exp.Expr) and node.parent is not None:
+        outer = node.parent
+        if isinstance(outer, (exp.Bracket, *_SIGNS)):
+            return node if node.arg_key == "this" else None
+        one = type(outer) is exp.Concat and len(outer.expressions) == 1
+        if not one and not (isinstance(outer, _JSON_PATHS) and node.arg_key == "this"):
+            return None
+        node = outer
+    return None
 
 
 def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
@@ -403,7 +412,7 @@ def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
     for two whole numbers and would refuse ``s || (i || j)``. The path of a JSON extraction on
     PostgreSQL gets none either: sqlglot writes an operator there that reads a key and not a path.
 
-    Inside a call that gets parentheses, what an engine could take apart gets its own. With
+    Inside a call that gets parentheses, what ``_loses_its_grouping`` gets its own. With
     parentheses around the call alone, SQLite reads the path ``('$[' || i % 3 || ']')`` as a number
     and takes another element, where the text without any is an error. So does the sign before an
     extraction on SQLite, which would fall on the document: ``-js ->> ('$.' || k)`` is NULL."""
@@ -419,10 +428,13 @@ def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
         if isinstance(parent, _JSON_PATHS) and dialect != "postgres":
             places = ("expression",)
         if call.arg_key in places or (dialect == "sqlite" and _follows_a_lambda_arrow(call)):
-            _parenthesise_operands(call, dialect)
+            for part in list(call.walk()):
+                if part is not call and _loses_its_grouping(part, dialect):
+                    _parenthesise(part)
+            extraction = _extraction_after_a_sign(call) if isinstance(parent, _JSON_PATHS) else None
             _parenthesise(call)
-            if isinstance(parent, _JSON_PATHS) and isinstance(parent.parent, _SIGNS):
-                _parenthesise(parent)
+            if extraction is not None:
+                _parenthesise(extraction)
 
 
 def _replace_every_match(tree: exp.Expr) -> None:
